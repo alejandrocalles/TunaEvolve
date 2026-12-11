@@ -1,0 +1,15 @@
+# Settings that point the real evolution config at this toy task.
+# Paths are relative to this directory.
+language: python
+initial_program: initial.py
+evaluator: evaluate.py
+task_sys_msg: |
+  You are an expert in computational geometry and numerical optimization.
+
+  Your task is to improve the function place_points(), which places 12 points
+  in the unit square [0, 1] x [0, 1]. The score is the minimum distance between
+  any two points: the higher, the better. The best known value for 12 points
+  is about 0.3888.
+
+  Keep the function signature unchanged, return a numpy array of shape (12, 2),
+  and make sure that the program runs in a few seconds.

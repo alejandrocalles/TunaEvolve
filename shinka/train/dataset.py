@@ -11,6 +11,9 @@ import pathlib
 
 logger = logging.getLogger(__name__)
 
+class EmptyPreferenceDatasetError(ValueError):
+    """Raised when no preference pairs could be built from the database."""
+
 @dataclasses.dataclass
 class Message:
     """Represents a message in a conversation with an LLM."""
@@ -19,6 +22,30 @@ class Message:
 
     def to_dict(self) -> dict[str, str]:
         return {"role": self.role, "content": self.content}
+
+@dataclasses.dataclass
+class Sample:
+    """A response of the LLM to the original prompt of a generation."""
+    program: database.Program
+    prompt: List[Message]
+    response: Message
+
+@dataclasses.dataclass
+class ProgramSamples:
+    """The samples that can be extracted from the conversation of a program.
+
+    Attributes:
+        final:
+            The response that produced the program, if it answered the
+            original prompt directly, i.e. the first stored reply was a valid patch.
+            `None` if the program needed retries: its final response answers
+            error feedback rather than the original prompt.
+        failed_first:
+            The first response to the original prompt, if it failed to
+            produce a valid patch. It can only be used as a rejected response.
+    """
+    final: Optional[Sample] = None
+    failed_first: Optional[Sample] = None
 
 def build_dpo_dataset(
     programs: List[database.Program],
@@ -29,25 +56,34 @@ def build_dpo_dataset(
     See https://huggingface.co/docs/trl/en/dataset_formats#preference for more
     information on this dataset format.
 
+    Only responses to the original prompt of a generation are used:
+    - responses of programs whose first reply was a valid patch are used
+      as chosen (correct programs) or rejected (lower score or incorrect),
+    - first responses that failed to produce a valid patch are used as rejected.
+    Responses to error feedback from retried patch attempts are discarded.
+
     Args:
         programs:
             A list of programs to build the dataset from.
 
             All programs should be compatible with the
-            `extract_prompt_and_response()` function below.
+            `extract_samples()` function below.
 
             It is expected that every generation of programs will have
             multiple correct programs per generation and that all the programs
             in a given generation will have have the same
-            prompt as extracted by `extract_prompt_and_response()`.
+            prompt as extracted by `extract_samples()`.
         save_path:
             If not `None` the generated dataset will be saved to this path.
+
+    Raises:
+        EmptyPreferenceDatasetError: No preference pair could be built.
     """
 
     generations: Dict[int, List[database.Program]] = {}
     for program in programs:
         generations.setdefault(program.generation, []).append(program)
-    
+
     logger.info(f"Generating preference dataset, {len(generations)} generation(s) found in database")
 
     def row_generator():
@@ -57,78 +93,74 @@ def build_dpo_dataset(
         # thus, we will only pair-up programs from the same generation
 
         for gen_id, generation in generations.items():
-            # separate the programs by correctness 
-            correct_programs = [p for p in generation if p.correct]
-            incorrect_programs = [p for p in generation if not p.correct]
+            final_samples: List[Sample] = []
+            failed_first_samples: List[Sample] = []
+            for program in generation:
+                program_samples = extract_samples(program)
+                if program_samples.final is not None:
+                    final_samples.append(program_samples.final)
+                if program_samples.failed_first is not None:
+                    failed_first_samples.append(program_samples.failed_first)
+
+            check_same_prompt(gen_id, final_samples + failed_first_samples)
+
+            # separate the samples by correctness
+            correct_samples = [s for s in final_samples if s.program.correct]
+            rejected_samples = [s for s in final_samples if not s.program.correct] + failed_first_samples
 
             logger.info(
-                f"Gen {gen_id} has {len(correct_programs)} correct program(s) "
-                f"and {len(incorrect_programs)} incorrect program(s)"
+                f"Gen {gen_id} has {len(correct_samples)} correct sample(s), "
+                f"{len(final_samples) - len(correct_samples)} incorrect sample(s) "
+                f"and {len(failed_first_samples)} failed first attempt(s)"
             )
 
-            # cluster the correct programs by score
-            clusters: dict[float, List[database.Program]] = {}
-            for program in correct_programs:
-                clusters.setdefault(program.combined_score, []).append(program)
-            
+            if not correct_samples:
+                if len(generation) > 1 or gen_id != 0:
+                    logger.warning(
+                        f"Skipping Gen {gen_id} for DPO dataset: "
+                        f"found no correct first-attempt samples among {len(generation)} programs"
+                    )
+                continue # every pair needs at least one correct sample
+
+            # cluster the correct samples by score
+            clusters: dict[float, List[Sample]] = {}
+            for sample in correct_samples:
+                clusters.setdefault(sample.program.combined_score, []).append(sample)
+
             unique_scores = sorted(clusters.keys())
-            if len(unique_scores) < 2:
-                logger.warning(
-                    f"Skipping Gen {gen_id} for DPO dataset: "
-                    f"found {len(unique_scores)} unique scores among {len(generation)} programs"
-                )
-                continue # we need at least two unique scores to form pairs
-            
             logger.info(
-                f"Gen {gen_id} has {len(unique_scores)} unique scores, "
+                f"Gen {gen_id} has {len(unique_scores)} unique score(s), "
                 "starting creation of preference pairs"
             )
 
             def preference_pairs_generator():
-                """Yield preference pairs of programs as a tuple (rejected, chosen)"""
+                """Yield preference pairs of samples as a tuple (rejected, chosen)"""
+                # pairs of correct samples require at least two unique scores;
                 # separate low scores from high scores
                 mid = math.ceil(len(unique_scores) / 2)
                 low_scores, high_scores = unique_scores[:mid], unique_scores[mid:]
                 for low_score, high_score in zip(low_scores, high_scores):
-                    rejected_program = random.choice(clusters[low_score])
-                    chosen_program = random.choice(clusters[high_score])
+                    rejected_sample = random.choice(clusters[low_score])
+                    chosen_sample = random.choice(clusters[high_score])
                     # preference pair of (low_score, high_score)
-                    yield rejected_program, chosen_program
-                if not correct_programs:
-                    return
-                for incorrect_program, correct_program in zip(incorrect_programs, itertools.cycle(correct_programs)):
-                    # preference pair of (incorrect, correct)
-                    yield incorrect_program, correct_program
-            
-            for rejected_program, chosen_program in preference_pairs_generator():
-                if (result_rejected := extract_prompt_and_response(rejected_program)) is None:
-                    continue
-                rejected_prompt, rejected_response = result_rejected
+                    yield rejected_sample, chosen_sample
+                for rejected_sample, correct_sample in zip(rejected_samples, itertools.cycle(correct_samples)):
+                    # preference pair of (incorrect or failed, correct)
+                    yield rejected_sample, correct_sample
 
-                if (result_chosen := extract_prompt_and_response(chosen_program)) is None:
-                    continue
-                chosen_prompt, chosen_response = result_chosen
-
-                if chosen_prompt != rejected_prompt:
-                    logger.error(
-                        f"Prompt mismatch in Gen {gen_id}: "
-                        f"Branch {chosen_program.branch_id} (Chosen) "
-                        f"and Branch {rejected_program.branch_id} (Rejected) "
-                        f"had different initial prompts"
-                    )
-                    raise ValueError("Expected programs in the same generation to have the same initial prompt, found two differnt prompts.")
-                
+            for rejected_sample, chosen_sample in preference_pairs_generator():
                 # for a dataset in conversational format,
                 # all three columns ('prompt', 'chosen', 'rejected')
-                # expect a list of messages
-                # so we create lists of length 1
+                # expect a list of messages: the prompt holds the system
+                # message (if any) and the user message, while the
+                # responses are lists of length 1
                 yield dict(
                     generation=gen_id,
-                    prompt=[chosen_prompt.to_dict()],
-                    chosen=[chosen_response.to_dict()],
-                    rejected=[rejected_response.to_dict()],
-                    chosen_branch_id=chosen_program.branch_id,
-                    rejected_branch_id=rejected_program.branch_id,
+                    prompt=[message.to_dict() for message in chosen_sample.prompt],
+                    chosen=[chosen_sample.response.to_dict()],
+                    rejected=[rejected_sample.response.to_dict()],
+                    chosen_branch_id=chosen_sample.program.branch_id,
+                    rejected_branch_id=rejected_sample.program.branch_id,
                 )
 
     dataset_schema = datasets.Features({
@@ -148,8 +180,8 @@ def build_dpo_dataset(
     if not rows:
         message = "DPO PREFERENCE DATASET NOT GENERATED because no generation had enough valid programs"
         logger.fatal(message)
-        raise ValueError(message)
-    
+        raise EmptyPreferenceDatasetError(message)
+
     try:
         dataset = datasets.Dataset.from_list(
             rows,
@@ -159,11 +191,11 @@ def build_dpo_dataset(
         logger.fatal(f"DPO PREFERENCE DATASET NOT GENERATED due to an exception")
         raise e
 
-    logger.info(f"DPO PREFERENCE DATASET GENERATED")
+    logger.info(f"DPO PREFERENCE DATASET GENERATED with {len(rows)} preference pair(s)")
 
     if not isinstance(dataset, (datasets.Dataset, datasets.IterableDataset)):
         raise TypeError("DPO dataset must be an instance of datasets.Dataset or datasets.IterableDataset")
-    
+
     if save_path is not None:
         if isinstance(dataset, datasets.Dataset):
             logger.info(f"Saving preference dataset to {save_path}")
@@ -173,63 +205,115 @@ def build_dpo_dataset(
 
     return dataset
 
-def extract_prompt_and_response(program: database.Program) -> Optional[Tuple[Message, Message]]:
+def check_same_prompt(gen_id: int, samples: List[Sample]) -> None:
+    """Raises a `ValueError` if the samples of a generation have different prompts."""
+    for sample in samples[1:]:
+        if sample.prompt != samples[0].prompt:
+            logger.error(
+                f"Prompt mismatch in Gen {gen_id}: "
+                f"Branch {samples[0].program.branch_id} "
+                f"and Branch {sample.program.branch_id} "
+                f"had different initial prompts"
+            )
+            raise ValueError("Expected programs in the same generation to have the same initial prompt, found two differnt prompts.")
+
+def extract_samples(program: database.Program) -> ProgramSamples:
     """
-    Extracts the original prompt and the last response from the conversation that
-    generated a program.
-    
+    Extracts the responses of the LLM to the original prompt from the
+    conversation that generated a program.
+
+    The conversation is `[prompt, response]` if the first reply was a valid
+    patch. Otherwise, each invalid reply is followed by a message with error
+    feedback, so only the first reply answers the original prompt. Empty or
+    incomplete replies are not stored in the conversation.
+
     Args:
         program:
-            The program from which to extract the prompt and response.
+            The program from which to extract the samples.
             This information is fetched from the program's `metadata` field,
             which should contain the `llm_result` key. Setting this field
-            is the responsibility of the runner.
-    
+            is the responsibility of the runner. The `first_reply_status`
+            key ("valid_patch" or "invalid_patch") is used if
+            present, otherwise it is inferred from the length of the
+            conversation.
+
     Returns:
-        If the information is succesfully fetched, returns a tuple (prompt, response),
-        where prompt is a dict with the first message in the conversation and response
-        is a dict with the last message in the conversation.
-        If the last message does not have the correct role or if the
-        `llm_result` field is not present, returns None.
-    
+        The samples of the program (see `ProgramSamples`), whose prompt is a
+        list with the system message (if one was used) followed by the first
+        message in the conversation. Samples that cannot be extracted (no
+        `llm_result`, or a response without the assistant role or content)
+        are `None`.
+
     Raises:
         KeyError: The relevant messages did not have the correct keys.
         ValueError: The first message does not have the correct role.
     """
-    llm_result = program.metadata['llm_result']
+    samples = ProgramSamples()
+
+    llm_result = (program.metadata or {}).get('llm_result')
     if llm_result is None:
-        logger.warning(
-            f"LLM result is None for Gen {program.generation} Branch {program.branch_id}"
-            f" - could not extract message history"
-        )
-        return None
+        if program.generation != 0: # the initial program is not generated by a patch
+            logger.warning(
+                f"LLM result is None for Gen {program.generation} Branch {program.branch_id}"
+                f" - could not extract message history"
+            )
+        return samples
 
     assert 'new_msg_history' in llm_result
+    history = llm_result['new_msg_history']
 
-    prompt_msg = llm_result['new_msg_history'][0]
-    response_msg = llm_result['new_msg_history'][-1]
-
+    prompt_msg = history[0]
     # the following checks are important for debugging -
     # might want to change these checks if the format of message
     # histories changes
-    if 'role' not in prompt_msg:
-        raise KeyError("expected messages in this program's message history to have a role, found none")
-    if 'content' not in prompt_msg:
-        raise KeyError("expected messages in this program's message history to have content, found none")
+    check_message_keys(prompt_msg)
     if prompt_msg['role'] != "user":
         raise ValueError(
             f"expected the first message of this program's message history to have user role, found {prompt_msg['role']}"
         )
-    if 'role' not in response_msg:
+
+    prompt = [Message(**prompt_msg)]
+    # the system message is not part of the message history,
+    # but it is sent to the LLM along with it
+    system_msg = llm_result.get('system_msg')
+    if system_msg:
+        prompt.insert(0, Message(role="system", content=system_msg))
+
+    if len(history) < 2:
+        return samples
+
+    if 'first_reply_status' in program.metadata:
+        first_reply_status = program.metadata['first_reply_status']
+    else:
+        # programs generated before the runner recorded this status
+        first_reply_status = "valid_patch" if len(history) == 2 else "invalid_patch"
+
+    if first_reply_status == "valid_patch":
+        # the conversation ends with the first reply, which produced the program
+        if (response := extract_response(program, history[1])) is not None:
+            samples.final = Sample(program=program, prompt=prompt, response=response)
+    elif first_reply_status == "invalid_patch":
+        if (response := extract_response(program, history[1])) is not None:
+            samples.failed_first = Sample(program=program, prompt=prompt, response=response)
+
+    return samples
+
+def check_message_keys(message: dict) -> None:
+    if 'role' not in message:
         raise KeyError("expected messages in this program's message history to have a role, found none")
-    if 'content' not in response_msg:
+    if 'content' not in message:
         raise KeyError("expected messages in this program's message history to have content, found none")
-    if response_msg['role'] != "assistant":
+
+def extract_response(program: database.Program, message: dict) -> Optional[Message]:
+    """Returns the given message as a response, or `None` if it is not a valid response."""
+    check_message_keys(message)
+    if message['role'] != "assistant":
         logger.warning(
-            f"Expected last message of this program's message history to have "
-            f"assistant role, found {response_msg['role']} (Gen {program.generation}) Branch {program.branch_id}"
+            f"Expected response in this program's message history to have "
+            f"assistant role, found {message['role']} (Gen {program.generation}) Branch {program.branch_id}"
             f" - could not extract response"
         )
         return None
-
-    return Message(**prompt_msg), Message(**response_msg)
+    if not message['content']:
+        return None
+    return Message(**message)

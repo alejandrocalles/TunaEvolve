@@ -25,7 +25,7 @@ class LoRAConfig:
             r=self.r,
             lora_alpha=self.alpha,
             lora_dropout=self.dropout,
-            target_modules=self.target_modules,
+            target_modules=list(self.target_modules),
             bias=self.bias,
             task_type=self.task_type,
         )
@@ -60,7 +60,6 @@ class DPOHyperparameters:
     lr_scheduler: str = "cosine"
     warmup_ratio: float = 0.1
     max_length: int = 1024
-    max_prompt_length: int = 512
 
 @dataclasses.dataclass
 class DPOTrainingConfig:

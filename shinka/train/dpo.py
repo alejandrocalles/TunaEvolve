@@ -1,8 +1,11 @@
+import gc
 import logging
 from typing import Union
 
-from transformers import AutoProcessor
 import datasets
+import peft
+import torch
+from transformers import AutoProcessor
 from trl.trainer.dpo_config import DPOConfig
 from trl.trainer.dpo_trainer import DPOTrainer
 from .configuration import DPOHyperparameters, HardwareConfig, LoRAConfig
@@ -23,10 +26,14 @@ def launch_dpo(
     ) -> None:
     """
     Trains a model using Direct Preference Optimization (DPO) based on the database history.
+
+    The trained model is always saved as a full model to `save_dir` (LoRA
+    adapters, if any, are merged into the base weights) so that it can be
+    served directly by vLLM and used as the base model of the next period.
     
     Args:
         dataset:
-            A preference dataset as described in https://huggingface.co/docs/trl/main/en/dataset_formats#preference
+            A non-empty preference dataset as described in https://huggingface.co/docs/trl/main/en/dataset_formats#preference
         model_dir:
             Path to the base model weights.
         checkpoints_dir:
@@ -45,7 +52,7 @@ def launch_dpo(
 
     if isinstance(dataset, datasets.Dataset):
         if len(dataset) == 0:
-            return
+            raise ValueError("Cannot launch DPO training on an empty preference dataset")
         logger.info(f"DPO training launched with {len(dataset)} preference pairs")
     else:
         logger.info("DPO training launched")
@@ -74,7 +81,6 @@ def launch_dpo(
         
         # data pre-processing
         max_length=hyperparameters.max_length,
-        max_prompt_length=hyperparameters.max_prompt_length,
         remove_unused_columns=False,
     )
 
@@ -91,8 +97,22 @@ def launch_dpo(
     trainer.train()
 
     logger.info(f"Saving model to {save_dir}...")
-    
-    trainer.save_model(save_dir)
+
+    if isinstance(trainer.model, peft.PeftModel):
+        # vLLM (and the next training period) expect a full model,
+        # so merge the adapters into the base weights before saving
+        logger.info("Merging LoRA adapters into the base model")
+        merged_model = trainer.model.merge_and_unload()
+        merged_model.save_pretrained(save_dir)
+        del merged_model
+    else:
+        trainer.save_model(save_dir)
     processor.save_pretrained(save_dir)
+
+    # release GPU memory before the next vLLM server starts
+    del trainer
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     logger.info("Training complete")

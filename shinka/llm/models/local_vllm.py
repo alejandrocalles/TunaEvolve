@@ -3,10 +3,34 @@ import aiolimiter
 import openai
 from .result import QueryResult
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 from .rate_limiting import rate_limited
+from .openai import parse_response, should_give_up
 
 logger = logging.getLogger(__name__)
+
+
+def parse_vllm_response(response, model: str, kwargs: dict) -> Tuple[str, Optional[str]]:
+    """Returns the text content of a vLLM response and, if vLLM reports the
+    response as incomplete, the reason why (see `parse_response`).
+
+    vLLM (0.13) only reports `status="incomplete"` for gpt-oss models: for other
+    models the status is always "completed". When a response reaches the
+    `max_output_tokens` limit, this is logged as a warning, since the output
+    may have been cut off.
+    """
+    content, incomplete_reason = parse_response(response, model, kwargs)
+    max_output_tokens = kwargs.get("max_output_tokens")
+    if (
+        incomplete_reason is None
+        and max_output_tokens is not None
+        and response.usage.output_tokens >= max_output_tokens
+    ):
+        logger.warning(
+            f"vLLM - response from {model} reached the output token limit "
+            f"({response.usage.output_tokens}/{max_output_tokens} tokens)"
+        )
+    return content, incomplete_reason
 
 
 def backoff_handler(details):
@@ -27,6 +51,7 @@ def backoff_handler(details):
     ),
     max_tries=20,
     max_value=20,
+    giveup=should_give_up,
     on_backoff=backoff_handler,
 )
 def query_local_vllm(
@@ -55,11 +80,7 @@ def query_local_vllm(
             ],
             **kwargs,
         )
-        try:
-            content = response.output[0].content[0].text
-        except Exception:
-            # Reasoning models - ResponseOutputMessage
-            content = response.output[1].content[0].text
+        content, incomplete_reason = parse_vllm_response(response, model, kwargs)
         new_msg_history.append({"role": "assistant", "content": content})
     else:
         response = client.responses.parse(
@@ -71,6 +92,7 @@ def query_local_vllm(
             text_format=output_model,
             **kwargs,
         )
+        incomplete_reason = None
         content = response.output_parsed
         new_content = ""
         for i in content:
@@ -93,6 +115,7 @@ def query_local_vllm(
         output_cost=output_cost,
         thought="",
         model_posteriors=model_posteriors,
+        incomplete_reason=incomplete_reason,
     )
     return result
 
@@ -107,6 +130,7 @@ def query_local_vllm(
     ),
     max_tries=20,
     max_value=20,
+    giveup=should_give_up,
     on_backoff=backoff_handler,
 )
 @rate_limited
@@ -137,11 +161,7 @@ async def query_local_vllm_async(
             ],
             **kwargs,
         )
-        try:
-            content = response.output[0].content[0].text
-        except Exception:
-            # Reasoning models - ResponseOutputMessage
-            content = response.output[1].content[0].text
+        content, incomplete_reason = parse_vllm_response(response, model, kwargs)
         new_msg_history.append({"role": "assistant", "content": content})
     else:
         response = await client.responses.parse(
@@ -153,6 +173,7 @@ async def query_local_vllm_async(
             text_format=output_model,
             **kwargs,
         )
+        incomplete_reason = None
         content = response.output_parsed
         new_content = ""
         for i in content:
@@ -175,5 +196,6 @@ async def query_local_vllm_async(
         output_cost=output_cost,
         thought="",
         model_posteriors=model_posteriors,
+        incomplete_reason=incomplete_reason,
     )
     return result

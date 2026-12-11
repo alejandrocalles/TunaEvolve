@@ -180,6 +180,9 @@ class PatchJob:
         self.top_k_programs = top_k_programs
         self.system_msg = system_msg
         self.user_msg = user_msg
+        # the user message is overwritten with error feedback on failed
+        # patch attempts, so keep the original to restart the conversation
+        self.original_user_msg = user_msg
         self.patch_type = patch_type
         if patch_type is None:
             assert current_gen == 0 and parent_program is None, "only generation 0 is allowed to have no patch type"
@@ -258,6 +261,11 @@ class PatchJob:
 
         assert self.parent_program is not None and self.current_gen != 0, "expected this job to have a parent program"
 
+        # Start a new conversation from the original prompt, discarding
+        # the error feedback of the previous novelty attempt
+        self.user_msg = self.original_user_msg
+        self.msg_history = []
+
         # Notify the selection algorithm of the model being used
         if self.runner.llm_selection is not None:
             model_name = self.llm_kwargs["model_name"]
@@ -277,6 +285,11 @@ class PatchJob:
             **self.llm_kwargs,
             "llm_result": None,
             "diff_summary": {},
+            # status of the first reply in the conversation stored in
+            # llm_result, i.e. the reply to the original prompt:
+            # "valid_patch", "invalid_patch", or None if no reply was
+            # stored (see `_record_first_reply_status`)
+            "first_reply_status": None,
         }
 
         # Try to generate and apply patches with retries
@@ -307,7 +320,7 @@ class PatchJob:
         :type patch_attempt_index: int
         :return llm_response: the result of the patch generation query if the query succeeds
         :rtype: QueryResult
-        :raises PatchJob.PatchError: if the query to the LLM results in an empty response
+        :raises PatchJob.PatchError: if the query to the LLM fails or results in an empty or incomplete response
         """
 
         assert self.parent_program is not None and self.current_gen != 0, "expected this job to have a parent program"
@@ -320,26 +333,42 @@ class PatchJob:
             llm_kwargs=self.llm_kwargs,
         )
 
-        if llm_response and llm_response.content:
+        if llm_response is not None and llm_response.cost:
             self.api_cost += llm_response.cost
-            return llm_response
-        
-        # Handle empty response
-        self.runner.logger.info(
-            f"  PATCH ATTEMPT {patch_attempt_index + 1}/{max_patch_attempts} FAILURE. "
-            f"Error: LLM response content was None."
-        )
-        if patch_attempt_index < max_patch_attempts - 1:
-            self.user_msg = (
-                "The previous attempt to get an edit was not "
-                "successful because the LLM response was empty. "
-                "Try again."
-            )
-            if llm_response:
-                self.msg_history = llm_response.new_msg_history
-        error = "LLM response content was None."
 
-        raise PatchJob.PatchError(error)
+        failure_str = f"  PATCH ATTEMPT {patch_attempt_index + 1}/{max_patch_attempts} FAILURE. "
+
+        if llm_response is None or not llm_response.content or llm_response.incomplete_reason is not None:
+            # No usable reply: the query failed, the reply is empty, or it was
+            # cut off (e.g. by the output token limit). A partial reply cannot
+            # be parsed, and feeding it back would not give the model a larger
+            # output budget, so the prompt and the message history are left
+            # unchanged and the next patch attempt resends the same query.
+            # Each such reply consumes one of the `max_patch_attempts`
+            # attempts of the loop in `_generate_patch`, so repeated unusable
+            # replies cannot cause an infinite loop.
+            if llm_response is None:
+                error = "LLM query failed."
+            elif llm_response.incomplete_reason is not None:
+                error = f"LLM response was incomplete ({llm_response.incomplete_reason})."
+            else:
+                error = "LLM response content was empty."
+            self.runner.logger.info(failure_str + f"Error: {error}")
+            raise PatchJob.PatchError(error)
+
+        return llm_response
+
+    def _record_first_reply_status(self, llm_response: QueryResult, status: str) -> None:
+        """
+        Records the status of the reply if it is the first reply stored in the
+        conversation of this novelty attempt, i.e. the reply to the original prompt.
+        Failed queries and empty or incomplete replies are never stored,
+        so they are not recorded.
+
+        :param status: "valid_patch" or "invalid_patch"
+        """
+        if len(llm_response.new_msg_history) <= 2:
+            self.meta_patch_data["first_reply_status"] = status
 
     def _try_parse_and_apply_patch(self, llm_response: QueryResult, patch_attempt_index: int) -> None:
         """
@@ -388,6 +417,7 @@ class PatchJob:
         # Handle any errors
         if error_message is not None or num_applied_attempt == 0:
             error_str = error_message or "No changes applied."
+            self._record_first_reply_status(llm_response, "invalid_patch")
 
             # Set prompt information for next attempt
             self.user_msg = (
@@ -406,6 +436,7 @@ class PatchJob:
             )
             raise PatchJob.PatchError(error_str)
 
+        self._record_first_reply_status(llm_response, "valid_patch")
         diff_summary = summarize_diff(str(patch_path)) if patch_path else {}
         self.runner.logger.info(
             f"  PATCH ATTEMPT {patch_attempt_index + 1}/{self.max_patch_attempts} SUCCESS. "

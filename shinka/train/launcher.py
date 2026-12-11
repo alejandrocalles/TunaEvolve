@@ -1,6 +1,6 @@
+import gc
 import pathlib
 import logging
-import math
 from typing import Optional
 
 import torch
@@ -9,7 +9,7 @@ from transformers import AutoModelForCausalLM, AutoProcessor
 from shinka.core import TunaEvolutionRunner
 from .dpo import launch_dpo
 from .configuration import DPOTrainingConfig
-from .dataset import build_dpo_dataset
+from .dataset import build_dpo_dataset, EmptyPreferenceDatasetError
 from shinka.vllm import VLLMServer, VLLMConfig
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,9 @@ class TunaEvolveLauncher:
 
     async def launch(self) -> None:
         """Start this launcher."""
+
+        if self.training_config.evotune.training_enabled and not self._checkpoints_dir_is_fresh():
+            return
 
         await self.evolution_runner.start()
         num_generations = self.evolution_runner.evo_config.num_generations
@@ -91,7 +94,14 @@ class TunaEvolveLauncher:
             # ==================================================================
             #       Training
             # ==================================================================
-            dataset = build_dpo_dataset(self.evolution_runner.db.get_all_programs())
+            try:
+                dataset = build_dpo_dataset(self.evolution_runner.db.get_all_programs())
+            except EmptyPreferenceDatasetError:
+                logger.error(
+                    f"Stopping after {self.evolution_runner.completed_generations}/{num_generations} "
+                    f"generations: no preference pairs could be built for training period {period_index + 1}"
+                )
+                return
             launch_dpo(
                 dataset=dataset,
                 model_dir=self._save_dir(period_index=period_index),
@@ -102,11 +112,28 @@ class TunaEvolveLauncher:
                 lora_config=self.training_config.lora,
                 logging_steps=self.training_config.logging_steps,
             )
+            gc.collect()
             torch.cuda.empty_cache()
             period_index += 1
     
+    def _checkpoints_dir_is_fresh(self) -> bool:
+        """Checks that no checkpoints from a previous run would be overwritten.
+
+        Resuming training from existing checkpoints is not supported: training
+        always starts again from period 0, which would overwrite them.
+        """
+        existing = sorted(self.base_output_dir.glob("checkpoints_for_period_*"))
+        if existing:
+            logger.error(
+                f"Found {len(existing)} existing checkpoint folder(s) in {self.base_output_dir} "
+                f"(e.g. {existing[0]}). Resuming training is not supported and would overwrite "
+                f"them: move or delete them, or set a different base_output_dir. Exiting..."
+            )
+            return False
+        return True
+
     def _base_checkpoints_path(self, period_index: int) -> pathlib.Path:
-        num_digits = math.ceil(math.log(self._num_training_periods, 10))
+        num_digits = len(str(self._num_training_periods))
         return self.base_output_dir.joinpath(f"checkpoints_for_period_{period_index:0{num_digits}d}")
     
     def _base_checkpoints_dir(self, period_index: int) -> str:

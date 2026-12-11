@@ -47,7 +47,7 @@ Should be placed in [configs/training/](../configs/training/).
 training_config:
   _target_: shinka.train.configuration.DPOTrainingConfig
   model_id: "google/gemma-3-12b-it"                        # the model id, should match the one in the evolution config, but without any "local-" prefix
-  base_output_dir: "dpo_checkpoints"                       # the name of the directory where the checkpoints should be saved, relative to the results directory
+  base_output_dir: ${output_dir}/dpo_checkpoints           # the directory where the checkpoints are saved; must not already contain checkpoints
   logging_steps: 10                                        # the number of training steps between logging
 
   evotune:                                                 # parameters specific to the EvoTune algorithm
@@ -65,12 +65,11 @@ training_config:
     lr_scheduler: "cosine"
     warmup_ratio: 0.1
     max_length: 2048
-    max_prompt_length: 1024
 
   hardware:                                                # parameters related to hardware/precision
     _target_: shinka.train.configuration.HardwareConfig
-    fp16: true                                             # whether fp16 should be used
-    bf16: false                                            # whether bf16 should be used
+    fp16: false                                            # whether fp16 should be used
+    bf16: true                                             # whether bf16 should be used
 
   lora:                                                    # parameters related to Low-Rank Adaptation
     _target_: shinka.train.configuration.LoRAConfig

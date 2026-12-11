@@ -1,0 +1,311 @@
+"""Component test: DPO training on a real model.
+
+Builds a preference dataset from synthetic programs (fixtures/preferences),
+trains the model with `launch_dpo` for one or more periods (each period
+starting from the model saved by the previous one, like the launcher does),
+and checks the saved models. With --serve, the final model is also served
+with vLLM and queried through the same client code as the runner.
+
+Requirements:
+    - a GPU with enough memory for the model
+    - access to the model weights (`huggingface-cli login` for gated models)
+
+Usage:
+    uv run tests/component/dpo_training.py --model google/gemma-3-4b-it
+    uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --periods 2 --serve
+    uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --no-lora
+"""
+import argparse
+import datetime
+import json
+import logging
+import sys
+import time
+import traceback
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, NoReturn, Optional
+
+import yaml
+
+TEST_NAME = "dpo_training"
+COMPONENT_DIR = Path(__file__).resolve().parent
+PREFERENCES_DIR = COMPONENT_DIR / "fixtures" / "preferences"
+OUTPUTS_DIR = COMPONENT_DIR / "outputs"
+
+EXIT_PASSED, EXIT_FAILED, EXIT_SKIPPED = 0, 1, 77
+
+logger = logging.getLogger(TEST_NAME)
+
+
+# ==============================================================================
+#       Test harness
+# ==============================================================================
+
+def create_output_dir() -> Path:
+    output_dir = OUTPUTS_DIR / TEST_NAME / datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    output_dir.mkdir(parents=True)
+    return output_dir
+
+
+def setup_logging(output_dir: Path) -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(output_dir / "component_test.log")],
+        force=True,
+    )
+
+
+def skip(reason: str) -> NoReturn:
+    logger.warning(f"SKIPPED: {reason}")
+    sys.exit(EXIT_SKIPPED)
+
+
+class Checks:
+    def __init__(self, output_dir: Path):
+        self.output_dir = output_dir
+        self.results: List[Dict[str, Any]] = []
+
+    def check(self, description: str, passed: bool, details: str = "") -> None:
+        self.results.append({"check": description, "passed": bool(passed), "details": details})
+        log = logger.info if passed else logger.error
+        log(f"[{'PASS' if passed else 'FAIL'}] {description}" + (f" ({details})" if details else ""))
+
+    def finish(self) -> NoReturn:
+        failed = [r for r in self.results if not r["passed"]]
+        status = "FAILED" if failed or not self.results else "PASSED"
+        lines = [f"{TEST_NAME}: {status} ({len(self.results) - len(failed)}/{len(self.results)} checks)"]
+        lines += [f"{'PASS' if r['passed'] else 'FAIL'}  {r['check']}" + (f"  ({r['details']})" if r["details"] else "")
+                  for r in self.results]
+        (self.output_dir / "summary.txt").write_text("\n".join(lines) + "\n")
+        logger.info("\n" + "\n".join(lines) + f"\nOutputs: {self.output_dir}")
+        sys.exit(EXIT_FAILED if status == "FAILED" else EXIT_PASSED)
+
+
+# ==============================================================================
+#       Synthetic data
+# ==============================================================================
+
+def load_preference_programs(name: str) -> List[Any]:
+    """Loads fixtures/preferences/<name>.yaml as `database.Program` objects
+    whose metadata matches what the runner stores (see the file's header)."""
+    from shinka.database import Program
+
+    data = yaml.safe_load((PREFERENCES_DIR / f"{name}.yaml").read_text())
+    programs = []
+    for generation in data["generations"]:
+        for branch_id, branch in enumerate(generation["branches"]):
+            metadata: Dict[str, Any] = {}
+            if branch.get("replies"):
+                history = [{"role": "user", "content": generation["user_msg"]}]
+                for index, reply in enumerate(branch["replies"]):
+                    if index > 0:
+                        history.append({"role": "user", "content": data["feedback_msg"]})
+                    history.append({"role": "assistant", "content": reply})
+                metadata = {
+                    "llm_result": {"system_msg": data["system_msg"], "new_msg_history": history},
+                    "first_reply_status": branch["first_reply_status"],
+                }
+            programs.append(Program(
+                id=str(uuid.uuid4()),
+                code="",
+                generation=generation["generation"],
+                branch_id=branch_id,
+                correct=branch["correct"],
+                combined_score=float(branch["combined_score"]),
+                metadata=metadata,
+            ))
+    return programs
+
+
+# ==============================================================================
+#       Test
+# ==============================================================================
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--model", required=True, help="Hugging Face model id")
+    parser.add_argument("--preferences", default="spread_points", help="Synthetic programs in fixtures/preferences")
+    parser.add_argument("--periods", type=int, default=1, help="Number of consecutive training periods")
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=4)
+    parser.add_argument("--gradient-accumulation-steps", type=int, default=2)
+    parser.add_argument("--max-length", type=int, default=2048)
+    parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
+    parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
+    parser.add_argument("--serve", action="store_true", help="Serve the final model with vLLM and query it")
+    parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For --serve")
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    output_dir = create_output_dir()
+    setup_logging(output_dir)
+    (output_dir / "args.json").write_text(json.dumps(vars(args), indent=2))
+
+    import torch
+
+    if not torch.cuda.is_available():
+        skip("requires a GPU")
+
+    from shinka.train.configuration import DPOHyperparameters, HardwareConfig, LoRAConfig
+    from shinka.train.dataset import build_dpo_dataset
+    from shinka.train.dpo import launch_dpo
+
+    hyperparameters = DPOHyperparameters(
+        beta=0.1,
+        learning_rate=5e-6,
+        batch_size=args.batch_size,
+        gradient_accumulation_steps=args.gradient_accumulation_steps,
+        epochs=args.epochs,
+        lr_scheduler="cosine",
+        warmup_ratio=0.1,
+        max_length=args.max_length,
+    )
+    hardware = HardwareConfig(fp16=args.precision == "fp16", bf16=args.precision == "bf16")
+    lora = LoRAConfig(
+        enabled=args.lora,
+        r=16,
+        alpha=32,
+        dropout=0.05,
+        target_modules=["q_proj", "v_proj", "k_proj", "o_proj"],
+    )
+    checks = Checks(output_dir)
+
+    # ==========================================================================
+    #       Dataset
+    # ==========================================================================
+    programs = load_preference_programs(args.preferences)
+    dataset = build_dpo_dataset(programs, save_path=output_dir / "dataset")
+    first_replies = {
+        p.metadata["llm_result"]["new_msg_history"][1]["content"]
+        for p in programs if p.metadata.get("llm_result")
+    }
+    responses = [row["chosen"][0]["content"] for row in dataset] + [row["rejected"][0]["content"] for row in dataset]
+    checks.check("the preference dataset is not empty", len(dataset) > 0, f"{len(dataset)} pairs")
+    checks.check(
+        "all responses answer the original prompt (no replies to error feedback)",
+        all(response in first_replies for response in responses),
+    )
+    checks.check(
+        "all prompts are [system, user]",
+        all([m["role"] for m in row["prompt"]] == ["system", "user"] for row in dataset),
+    )
+
+    # ==========================================================================
+    #       Training periods
+    # ==========================================================================
+    model_dir = args.model
+    for period in range(1, args.periods + 1):
+        checkpoints_dir = output_dir / f"period_{period}"
+        save_dir = checkpoints_dir / "latest"
+        logger.info(f"Training period {period}: {model_dir} -> {save_dir}")
+        start = time.time()
+        launch_dpo(
+            dataset=dataset,
+            model_dir=str(model_dir),
+            checkpoints_dir=str(checkpoints_dir),
+            save_dir=str(save_dir),
+            hyperparameters=hyperparameters,
+            hardware_config=hardware,
+            lora_config=lora,
+            logging_steps=1,
+        )
+        logger.info(f"Period {period} took {time.time() - start:.0f}s")
+        log_training_metrics(checkpoints_dir)
+
+        files = {path.name for path in save_dir.iterdir()} if save_dir.is_dir() else set()
+        checks.check(
+            f"period {period}: a full model is saved (config and weights, no adapter)",
+            "config.json" in files and any(f.endswith(".safetensors") for f in files)
+            and "adapter_config.json" not in files,
+            f"files: {sorted(files)}",
+        )
+        previous, current = language_model_weight(model_dir), language_model_weight(save_dir)
+        checks.check(
+            f"period {period}: the weights changed",
+            previous is not None and current is not None
+            and not torch.equal(previous.float(), current.float()),
+            "compared the first q_proj weight of the language model; few optimizer steps "
+            "(small dataset, warmup starting at a learning rate of 0) can leave it unchanged",
+        )
+        allocated = torch.cuda.memory_allocated() / 2**30
+        checks.check(
+            f"period {period}: GPU memory is released after training",
+            allocated < 1.0,
+            f"{allocated:.2f} GiB still allocated",
+        )
+        model_dir = save_dir
+
+    # ==========================================================================
+    #       Serving
+    # ==========================================================================
+    if args.serve:
+        serve_and_query(args, model_dir, programs, output_dir, checks)
+
+    checks.finish()
+
+
+def log_training_metrics(checkpoints_dir: Path) -> None:
+    """Logs the first and last training metrics from the trainer state."""
+    states = sorted(checkpoints_dir.glob("checkpoint-*/trainer_state.json"), key=lambda p: int(p.parent.name.split("-")[1]))
+    if not states:
+        logger.warning(f"No trainer state found in {checkpoints_dir}")
+        return
+    history = [entry for entry in json.loads(states[-1].read_text())["log_history"] if "loss" in entry]
+    keys = ["loss", "rewards/margins", "rewards/accuracies"]
+    for label, entry in [("first", history[0]), ("last", history[-1])] if history else []:
+        logger.info(f"Training metrics ({label} step): " + ", ".join(f"{k}={entry.get(k)}" for k in keys))
+
+
+def language_model_weight(model_dir) -> Optional[Any]:
+    """Reads the first q_proj weight of the language model from the
+    safetensors files, without loading the model."""
+    from huggingface_hub import snapshot_download
+    from safetensors import safe_open
+
+    directory = Path(model_dir)
+    if not directory.is_dir():
+        directory = Path(snapshot_download(str(model_dir), allow_patterns=["*.safetensors", "*.json"]))
+    for path in sorted(directory.glob("*.safetensors")):
+        with safe_open(str(path), framework="pt") as f:
+            keys = sorted(k for k in f.keys() if k.endswith("layers.0.self_attn.q_proj.weight") and "vision" not in k)
+            if keys:
+                return f.get_tensor(keys[0])
+    logger.warning(f"No q_proj weight found in {directory}")
+    return None
+
+
+def serve_and_query(args: argparse.Namespace, model_dir: Path, programs: List, output_dir: Path, checks: Checks) -> None:
+    """Serves the trained model like the launcher does and queries it like the runner does."""
+    from shinka.llm.query import query, sample_model_kwargs
+    from shinka.vllm import VLLMConfig, VLLMServer
+
+    conversation = next(p.metadata["llm_result"] for p in programs if p.metadata.get("llm_result"))
+    server = VLLMServer(
+        model_path_or_id=str(model_dir),
+        served_model_name=args.model,
+        config=VLLMConfig(gpu_memory_utilization=args.gpu_memory_utilization, log_dir=output_dir / "vllm_logs"),
+    )
+    with server:
+        kwargs = sample_model_kwargs(model_names=f"local-{args.model}", temperatures=0.75, max_tokens=2048)
+        result = query(
+            msg=conversation["new_msg_history"][0]["content"],
+            system_msg=conversation["system_msg"],
+            msg_history=[],
+            **kwargs,
+        )
+    content = getattr(result, "content", None)
+    logger.info(f"Reply of the trained model:\n{content}")
+    checks.check("the trained model is served by vLLM and replies", bool(content))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        logger.error("Component test crashed:\n" + traceback.format_exc())
+        sys.exit(EXIT_FAILED)

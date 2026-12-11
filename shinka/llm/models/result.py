@@ -17,6 +17,7 @@ class QueryResult:
         output_cost: float = 0.0,
         thought: str = "",
         model_posteriors: Optional[Dict[str, float]] = None,
+        incomplete_reason: Optional[str] = None,
     ):
         self.content = content
         self.msg = msg
@@ -31,6 +32,9 @@ class QueryResult:
         self.output_cost = output_cost
         self.thought = thought
         self.model_posteriors = model_posteriors or {}
+        # why the response was cut off (e.g. "max_output_tokens"),
+        # or None if it is complete or the provider does not report it
+        self.incomplete_reason = incomplete_reason
 
     def to_dict(self):
         return {
@@ -47,4 +51,5 @@ class QueryResult:
             "output_cost": self.output_cost,
             "thought": self.thought,
             "model_posteriors": self.model_posteriors,
+            "incomplete_reason": self.incomplete_reason,
         }
