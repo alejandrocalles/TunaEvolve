@@ -26,11 +26,15 @@ from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional
 
 import yaml
+from dotenv import load_dotenv
 
 TEST_NAME = "patch_generation"
 COMPONENT_DIR = Path(__file__).resolve().parent
 TASKS_DIR = COMPONENT_DIR / "fixtures" / "tasks"
 OUTPUTS_DIR = COMPONENT_DIR / "outputs"
+REPO_ROOT = COMPONENT_DIR.parent.parent
+
+load_dotenv(REPO_ROOT / ".env")
 
 EXIT_PASSED, EXIT_FAILED, EXIT_SKIPPED = 0, 1, 77
 

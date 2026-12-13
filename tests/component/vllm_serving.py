@@ -28,9 +28,14 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn
 
+from dotenv import load_dotenv
+
 TEST_NAME = "vllm_serving"
 COMPONENT_DIR = Path(__file__).resolve().parent
 OUTPUTS_DIR = COMPONENT_DIR / "outputs"
+REPO_ROOT = COMPONENT_DIR.parent.parent
+
+load_dotenv(REPO_ROOT / ".env")
 
 # the client of `local-` models (shinka/llm/client.py) expects the server here
 PORT = 8000

@@ -33,6 +33,11 @@ test the components, not the way they are configured. Each script is
 self-contained: everything it needs is in the script, apart from the data in
 `fixtures/`.
 
+Secrets (API keys, `HF_TOKEN` for gated models) are read from the
+environment. Each script loads the repository's `.env` at startup, before
+anything uses them, so subprocesses such as the vLLM server inherit them too.
+Variables already set in the shell take precedence over `.env` at that point.
+
 The main settings are command line options, for example:
 
 ```bash
