@@ -20,6 +20,7 @@ class VLLMConfig:
     pipeline_parallel_size: int = 1
     dtype: Literal['auto', 'bfloat16', 'float', 'float16', 'float32', 'half'] = "auto"
     trust_remote_code: bool = False
+    max_model_len: int | str = "8K"
     log_dir: Optional[pathlib.Path] = None
     default_startup_timeout: int = 300
 
@@ -89,6 +90,7 @@ class VLLMServer:
             "--tensor-parallel-size", f"{self.config.tensor_parallel_size}",
             "--pipeline-parallel-size", f"{self.config.pipeline_parallel_size}",
             "--trust-remote-code" if self.config.trust_remote_code else "--no-trust-remote-code",
+            "--max-model-len", f"{self.config.max_model_len}",
             "--dtype", self.config.dtype,
         ]
 
