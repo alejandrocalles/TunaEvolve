@@ -1,5 +1,5 @@
 TunaEvolve is a fork of ShinkaEvolve.
-You can find information specific to TunaEvolve [here](./docs/tuna_evolve.md).
+You can find information specific to TunaEvolve [here](./docs/tuna-evolve/overview.md).
 
 The following document is the README for the original ShinkaEvolve project.
 

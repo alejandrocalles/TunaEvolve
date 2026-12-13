@@ -176,6 +176,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-parallel-queries", type=int, default=4)
     parser.add_argument("--min-seconds-between-requests", type=float, default=1.0)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For a local model")
+    parser.add_argument(
+        "--max-model-len",
+        type=lambda value: int(value) if value.isdigit() else value,
+        default=None,
+        help="vLLM context length, as tokens or in vLLM's format, e.g. 4096 or 8K (default: VLLMConfig's); for a local model",
+    )
     parser.add_argument("--min-valid-fraction", type=float, default=0.75,
                         help="Minimum fraction of programs that must end with a valid patch")
     parser.add_argument("--min-first-reply-fraction", type=float, default=0.5,
@@ -259,6 +265,7 @@ def main() -> None:
             config=VLLMConfig(
                 gpu_memory_utilization=args.gpu_memory_utilization,
                 log_dir=output_dir / "vllm_logs",
+                **({"max_model_len": args.max_model_len} if args.max_model_len is not None else {}),
             ),
         )
         with server:

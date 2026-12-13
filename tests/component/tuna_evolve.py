@@ -105,6 +105,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
+    parser.add_argument(
+        "--max-model-len",
+        type=lambda value: int(value) if value.isdigit() else value,
+        default=None,
+        help="vLLM context length, as tokens or in vLLM's format, e.g. 4096 or 8K (default: VLLMConfig's)",
+    )
     return parser.parse_args()
 
 
@@ -159,7 +165,11 @@ def build_launcher(args: argparse.Namespace, output_dir: Path):
         hyperparameters=DPOHyperparameters(epochs=args.epochs, max_length=2048),
         lora=LoRAConfig(enabled=args.lora, target_modules=["q_proj", "v_proj", "k_proj", "o_proj"]),
     )
-    vllm_config = VLLMConfig(gpu_memory_utilization=args.gpu_memory_utilization, log_dir=output_dir / "vllm_logs")
+    vllm_config = VLLMConfig(
+        gpu_memory_utilization=args.gpu_memory_utilization,
+        log_dir=output_dir / "vllm_logs",
+        **({"max_model_len": args.max_model_len} if args.max_model_len is not None else {}),
+    )
 
     runner = TunaEvolutionRunner(evo_config=evo_config, job_config=job_config, db_config=db_config, verbose=True)
     return TunaEvolveLauncher(

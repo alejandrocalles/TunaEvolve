@@ -141,6 +141,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
     parser.add_argument("--serve", action="store_true", help="Serve the final model with vLLM and query it")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For --serve")
+    parser.add_argument(
+        "--max-model-len",
+        type=lambda value: int(value) if value.isdigit() else value,
+        default=None,
+        help="vLLM context length, as tokens or in vLLM's format, e.g. 4096 or 8K (default: VLLMConfig's); for --serve",
+    )
     return parser.parse_args()
 
 
@@ -292,7 +298,11 @@ def serve_and_query(args: argparse.Namespace, model_dir: Path, programs: List, o
     server = VLLMServer(
         model_path_or_id=str(model_dir),
         served_model_name=args.model,
-        config=VLLMConfig(gpu_memory_utilization=args.gpu_memory_utilization, log_dir=output_dir / "vllm_logs"),
+        config=VLLMConfig(
+            gpu_memory_utilization=args.gpu_memory_utilization,
+            log_dir=output_dir / "vllm_logs",
+            **({"max_model_len": args.max_model_len} if args.max_model_len is not None else {}),
+        ),
     )
     with server:
         kwargs = sample_model_kwargs(model_names=f"local-{args.model}", temperatures=0.75, max_tokens=2048)

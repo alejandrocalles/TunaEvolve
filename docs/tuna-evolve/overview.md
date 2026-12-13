@@ -105,6 +105,7 @@ vllm_config:
   pipeline_parallel_size: 1                             # if greater than 1, enables pipeline parallelism
   trust_remote_code: false                              # whether to trust custom LLM architectures (usually not necessary)
   dtype: auto                                           # one of [auto, half, float16, bfloat16, float, float32]
+  max_model_len: 8K                                     # the maximum context length (prompt + reply), e.g. 8K or 16384
   log_dir: vllm_logs                                    # the directory where vllm logs should be saved
 ```
 
