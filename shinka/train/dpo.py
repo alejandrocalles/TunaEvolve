@@ -13,6 +13,27 @@ from .configuration import DPOHyperparameters, HardwareConfig, LoRAConfig
 logger = logging.getLogger(__name__)
 
 
+def _weights_dtype(hardware_config: HardwareConfig, lora_config: LoRAConfig) -> str:
+    """The dtype to load the model weights in.
+
+    The `fp16`/`bf16` flags of the trainer only enable mixed precision
+    (autocast); they don't change the dtype of the weights, which TRL loads
+    in float32 by default.
+    """
+    if hardware_config.bf16:
+        return "bfloat16"
+    if hardware_config.fp16:
+        if lora_config.enabled:
+            # the base weights are frozen and PEFT keeps the adapters in float32
+            return "float16"
+        # fp16 mixed precision needs float32 trainable weights (the gradient
+        # scaler refuses to unscale float16 gradients)
+        logger.warning(
+            "fp16 without LoRA: loading the weights in float32 for mixed precision training; "
+            "consider bf16 to halve the memory used by the weights"
+        )
+    return "float32"
+
 
 def launch_dpo(
         dataset: Union[datasets.Dataset, datasets.IterableDataset],
@@ -58,6 +79,8 @@ def launch_dpo(
         logger.info("DPO training launched")
 
     processor = AutoProcessor.from_pretrained(model_dir)
+    weights_dtype = _weights_dtype(hardware_config, lora_config)
+    logger.info(f"Loading the model weights in {weights_dtype}")
 
     training_args = DPOConfig(
         output_dir=checkpoints_dir,
@@ -74,7 +97,9 @@ def launch_dpo(
         # precision/hardware
         fp16=hardware_config.fp16,
         bf16=hardware_config.bf16,
-        
+        # TRL loads the model in float32 unless told otherwise
+        model_init_kwargs={"dtype": weights_dtype},
+
         # logging
         logging_steps=logging_steps,
         save_strategy="epoch",
