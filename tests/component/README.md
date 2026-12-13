@@ -11,12 +11,14 @@ Run them from the repository root with `uv run`:
 |---|---|---|
 | `patch_generation.py` | Evolution only: prompts, LLM queries, retries, patch parsing and evaluation, on a toy task | API key of the model, or a GPU for a `local-` model (served with vLLM) |
 | `dpo_training.py` | DPO training: dataset from synthetic programs, `launch_dpo` over one or more periods, saved models, optionally vLLM serving | GPU, access to the model weights |
+| `vllm_serving.py` | vLLM serving only: `VLLMServer` startup, `/v1/models`, a query through the runner's client, shutdown. Streams the server's logs into the test log | GPU, access to the model weights, port 8000 free |
 | `tuna_evolve.py` | The full `TunaEvolveLauncher` loop: vLLM serving + evolution + DPO training periods | GPU(s), access to the model weights |
 
 ```bash
 uv run tests/component/patch_generation.py --model gpt-5.6
 uv run tests/component/patch_generation.py --model local-google/gemma-3-4b-it
 uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --periods 2 --serve
+uv run tests/component/vllm_serving.py --model google/gemma-3-4b-it
 uv run tests/component/tuna_evolve.py --model google/gemma-3-4b-it
 ```
 
@@ -49,7 +51,11 @@ To change a setting without an option, edit the config objects in the script.
 - Every run writes to `outputs/<script>/<timestamp>/` (ignored by git):
   `summary.txt` (the checks), `component_test.log`, `args.json` (the
   options), and the run's own files: evolution results and database,
-  checkpoints, vLLM logs, and `report.json` for patch generation.
+  checkpoints, vLLM logs (`vllm_logs/vllm.out` and `vllm.err`; only
+  `vllm_serving.py` also copies them into the test log), and `report.json`
+  for patch generation.
+- To debug a model that doesn't serve (e.g. after `dpo_training.py --serve`
+  fails), run `vllm_serving.py --model <path to the saved model>`.
 - Thresholds of `patch_generation.py` can be adjusted, e.g.
   `--min-valid-fraction`, `--min-first-reply-fraction`, `--allow-incomplete`.
 
@@ -60,6 +66,7 @@ tests/component/
 ├── README.md
 ├── patch_generation.py
 ├── dpo_training.py
+├── vllm_serving.py
 ├── tuna_evolve.py
 ├── fixtures/
 │   ├── tasks/<task>/      # toy tasks for evolution
