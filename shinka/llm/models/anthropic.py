@@ -14,6 +14,18 @@ MAX_TRIES = 20
 MAX_VALUE = 20
 
 
+def _split_content(response):
+    """Separate thinking from text. Newer models can return several thinking
+    blocks (some empty or redacted), so select blocks by type, not position."""
+    thought = "".join(
+        b.thinking for b in response.content if b.type == "thinking" and b.thinking
+    )
+    content = "".join(b.text for b in response.content if b.type == "text")
+    if response.stop_reason == "refusal":
+        logger.warning(f"Anthropic - {response.model} refused the request.")
+    return thought, content
+
+
 def backoff_handler(details):
     exc = details.get("exception")
     if exc:
@@ -63,13 +75,7 @@ def query_anthropic(
             messages=new_msg_history,
             **kwargs,
         )
-        # Separate thinking from non-thinking content
-        if len(response.content) == 1:
-            thought = ""
-            content = response.content[0].text
-        else:
-            thought = response.content[0].thinking
-            content = response.content[1].text
+        thought, content = _split_content(response)
     else:
         raise NotImplementedError("Structured output not supported for Anthropic.")
     new_msg_history.append(
@@ -146,13 +152,7 @@ async def query_anthropic_async(
             messages=new_msg_history,
             **kwargs,
         )
-        # Separate thinking from non-thinking content
-        if len(response.content) == 1:
-            thought = ""
-            content = response.content[0].text
-        else:
-            thought = response.content[0].thinking
-            content = response.content[1].text
+        thought, content = _split_content(response)
     else:
         raise NotImplementedError("Structured output not supported for Anthropic.")
     new_msg_history.append(

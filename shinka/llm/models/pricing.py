@@ -39,6 +39,60 @@ CLAUDE_MODELS = {
         "input_price": 3.0 / M,
         "output_price": 15.0 / M,
     },
+    # Prices below are from Anthropic, Nov 2026.
+    "claude-fable-5-2": {
+        "input_price": 8.0 / M,
+        "output_price": 40.0 / M,
+    },
+    "claude-fable-5-1": {
+        "input_price": 10.0 / M,
+        "output_price": 50.0 / M,
+    },
+    "claude-fable-5": {
+        "input_price": 10.0 / M,
+        "output_price": 50.0 / M,
+    },
+    "claude-opus-5-5": {
+        "input_price": 4.0 / M,
+        "output_price": 20.0 / M,
+    },
+    "claude-opus-5": {
+        "input_price": 5.0 / M,
+        "output_price": 25.0 / M,
+    },
+    "claude-opus-4-8": {
+        "input_price": 5.0 / M,
+        "output_price": 25.0 / M,
+    },
+    "claude-opus-4-7": {
+        "input_price": 5.0 / M,
+        "output_price": 25.0 / M,
+    },
+    "claude-opus-4-6": {
+        "input_price": 5.0 / M,
+        "output_price": 25.0 / M,
+    },
+    "claude-sonnet-5-5": {
+        "input_price": 2.0 / M,
+        "output_price": 10.0 / M,
+    },
+    "claude-sonnet-5": {
+        "input_price": 2.0 / M,
+        "output_price": 10.0 / M,
+    },
+    "claude-sonnet-4-6": {
+        "input_price": 3.0 / M,
+        "output_price": 15.0 / M,
+    },
+    # Prompts up to 100K tokens; $0.50 / $2.50 beyond that.
+    "claude-haiku-5-5": {
+        "input_price": 0.1 / M,
+        "output_price": 0.5 / M,
+    },
+    "claude-haiku-4-5": {
+        "input_price": 1.0 / M,
+        "output_price": 5.0 / M,
+    },
 }
 
 OPENAI_MODELS = {
@@ -88,11 +142,11 @@ OPENAI_MODELS = {
     },
     "gpt-4.1-nano-2025-04-14": {
         "input_price": 0.1 / M,
-        "output_price": 1.4 / M,
+        "output_price": 0.4 / M,
     },
     "gpt-4.1-nano": {
         "input_price": 0.1 / M,
-        "output_price": 1.4 / M,
+        "output_price": 0.4 / M,
     },
     "o3-2025-04-16": {
         "input_price": 10.0 / M,
@@ -126,13 +180,85 @@ OPENAI_MODELS = {
         "input_price": 1.75 / M,
         "output_price": 14.0 / M,
     },
+    # Prices below are from OpenAI, Dec 2026.
+    # rates are for prompts under 272K tokens; long-context rates are higher.
+    "gpt-5.4": {
+        "input_price": 2.5 / M,
+        "output_price": 15.0 / M,
+    },
+    "gpt-5.4-pro": {
+        "input_price": 30.0 / M,
+        "output_price": 180.0 / M,
+    },
+    "gpt-5.5": {
+        "input_price": 5.0 / M,
+        "output_price": 30.0 / M,
+    },
+    "gpt-5.5-pro": {
+        "input_price": 30.0 / M,
+        "output_price": 180.0 / M,
+    },
+    "gpt-5.6-sol": {
+        "input_price": 5.0 / M,
+        "output_price": 30.0 / M,
+    },
+    "gpt-5.6-terra": {
+        "input_price": 2.0 / M,
+        "output_price": 12.0 / M,
+    },
+    "gpt-5.6-luna": {
+        "input_price": 0.2 / M,
+        "output_price": 1.2 / M,
+    },
+    "gpt-6-astra": {
+        "input_price": 10.0 / M,
+        "output_price": 50.0 / M,
+    },
+    "gpt-6-sol": {
+        "input_price": 2.0 / M,
+        "output_price": 10.0 / M,
+    },
+    "gpt-6-luna": {
+        "input_price": 0.1 / M,
+        "output_price": 0.5 / M,
+    },
+    "gpt-6.1-sol": {
+        "input_price": 2.0 / M,
+        "output_price": 10.0 / M,
+    },
+    "gpt-6.1-terra": {
+        "input_price": 1.0 / M,
+        "output_price": 5.0 / M,
+    },
+    "gpt-6.2-astra": {
+        "input_price": 8.0 / M,
+        "output_price": 40.0 / M,
+    },
+    "gpt-6.2-sol": {
+        "input_price": 2.0 / M,
+        "output_price": 10.0 / M,
+    },
+    "gpt-6.3-astra": {
+        "input_price": 8.0 / M,
+        "output_price": 40.0 / M,
+    },
 }
 
 
+# DeepSeek bills peak hours (01:00-04:00 and 06:00-10:00 UTC, Mon-Fri) at
+# twice the off-peak rate; the cache-miss peak rate is used as an upper bound.
 DEEPSEEK_MODELS = {
-    "deepseek-chat": {
-        "input_price": 0.27 / M,
-        "output_price": 1.1 / M,
+    "deepseek-flash": {
+        "input_price": 0.3 / M,
+        "output_price": 1.2 / M,
+    },
+    "deepseek-v4-flash": {
+        "input_price": 0.3 / M,
+        "output_price": 1.2 / M,
+    },
+    "deepseek-v4-pro": {
+        "input_price": 1.32 / M,
+        "output_price": 3.96 / M,
     },
     "deepseek-reasoner": {
         "input_price": 0.55 / M,
@@ -160,6 +286,45 @@ GEMINI_MODELS = {
     "gemini-3-flash-preview" : {
         "input_price": 0.5 / M,
         "output_price": 3.0 / M,
+    },
+    # Prices below are from Google, Dec 2026.
+    # gemini-3.8-flash and gemini-3.6-flash go up to $1.50 / $7.50 on 2027-01-01.
+    # gemini-3.1-pro-preview costs $4 / $18 for prompts over 200K tokens.
+    "gemini-4-carbon": {
+        "input_price": 4.0 / M,
+        "output_price": 20.0 / M,
+    },
+    "gemini-4-neon": {
+        "input_price": 3.0 / M,
+        "output_price": 15.0 / M,
+    },
+    "gemini-4-hydrogen": {
+        "input_price": 1.5 / M,
+        "output_price": 7.5 / M,
+    },
+    "gemini-3.8-flash": {
+        "input_price": 0.75 / M,
+        "output_price": 3.75 / M,
+    },
+    "gemini-3.6-flash": {
+        "input_price": 0.75 / M,
+        "output_price": 3.75 / M,
+    },
+    "gemini-3.5-flash-lite": {
+        "input_price": 0.3 / M,
+        "output_price": 2.5 / M,
+    },
+    "gemini-3.1-pro-preview": {
+        "input_price": 2.0 / M,
+        "output_price": 12.0 / M,
+    },
+    "gemini-3.1-flash-lite": {
+        "input_price": 0.25 / M,
+        "output_price": 1.5 / M,
+    },
+    "gemini-2.5-flash-lite": {
+        "input_price": 0.1 / M,
+        "output_price": 0.4 / M,
     },
 }
 
@@ -204,12 +369,45 @@ REASONING_OAI_MODELS = [
     "gpt-5-nano",
     "gpt-5.1",
     "gpt-5.2",
+    "gpt-5.4",
+    "gpt-5.4-pro",
+    "gpt-5.5",
+    "gpt-5.5-pro",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
 ]
 
 REASONING_CLAUDE_MODELS = [
     "claude-3-7-sonnet-20250219",
     "claude-4-sonnet-20250514",
     "claude-sonnet-4-5-20250929",
+    "claude-haiku-4-5",
+]
+
+# Claude models that use adaptive thinking with `output_config.effort` instead
+# of `budget_tokens`, and reject `temperature` / `top_p` / `top_k`.
+ADAPTIVE_THINKING_CLAUDE_MODELS = [
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-fable-5",
+    "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+    "claude-haiku-5-5",
 ]
 
 REASONING_DEEPSEEK_MODELS = [
@@ -222,6 +420,15 @@ REASONING_GEMINI_MODELS = [
     "gemini-2.5-flash-lite-preview-06-17",
     "gemini-3-pro-preview",
     "gemini-3-flash-preview",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
 ]
 
 REASONING_AZURE_MODELS = [

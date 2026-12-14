@@ -12,6 +12,7 @@ from .models.pricing import (
     LOCAL_VLLM_MODELS,
     REASONING_OAI_MODELS,
     REASONING_CLAUDE_MODELS,
+    ADAPTIVE_THINKING_CLAUDE_MODELS,
     REASONING_DEEPSEEK_MODELS,
     REASONING_GEMINI_MODELS,
     REASONING_AZURE_MODELS,
@@ -120,7 +121,10 @@ def sample_model_kwargs(
 
     # perform temperature sampling if list provided
     # set temperature to 1.0 for reasoning models
-    if kwargs_dict["model_name"] in (
+    # omit it for models that reject sampling parameters
+    if kwargs_dict["model_name"] in ADAPTIVE_THINKING_CLAUDE_MODELS:
+        pass
+    elif kwargs_dict["model_name"] in (
         REASONING_OAI_MODELS
         + REASONING_CLAUDE_MODELS
         + REASONING_DEEPSEEK_MODELS
@@ -157,6 +161,15 @@ def sample_model_kwargs(
                     }
                 }
             }
+
+    elif kwargs_dict["model_name"] in ADAPTIVE_THINKING_CLAUDE_MODELS:
+        # Thinking is adaptive (on by default for most of these models);
+        # effort controls its depth. "auto" keeps the model's default effort.
+        kwargs_dict["max_tokens"] = min(random.choice(max_tokens), 16384)
+        r_effort = random.choice(reasoning_efforts)
+        if r_effort and r_effort != "auto":
+            # extra_body: the pinned anthropic SDK predates `output_config`.
+            kwargs_dict["extra_body"] = {"output_config": {"effort": r_effort}}
 
     elif kwargs_dict["model_name"] in (
         REASONING_CLAUDE_MODELS + REASONING_BEDROCK_MODELS

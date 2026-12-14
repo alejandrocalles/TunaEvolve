@@ -14,27 +14,35 @@ M = 1_000_000
 OPENAI_EMBEDDING_MODELS = [
     "text-embedding-3-small",
     "text-embedding-3-large",
+    "text-embedding-ada-002",
 ]
 
 AZURE_EMBEDDING_MODELS = [
     "azure-text-embedding-3-small",
     "azure-text-embedding-3-large",
+    "azure-text-embedding-ada-002",
 ]
 
 GEMINI_EMBEDDING_MODELS = [
     "gemini-embedding-exp-03-07",
     "gemini-embedding-001",
+    "gemini-embedding-2",
 ]
 
+# Prices from OpenAI, Dec 2026 (Standard tier, per input token).
 OPENAI_EMBEDDING_COSTS = {
     "text-embedding-3-small": 0.02 / M,
     "text-embedding-3-large": 0.13 / M,
+    "text-embedding-ada-002": 0.10 / M,
 }
 
-# Gemini embedding costs (approximate - check current pricing)
+# Prices from Google, Dec 2026 (paid tier, text input, per token).
 GEMINI_EMBEDDING_COSTS = {
-    "gemini-embedding-exp-03-07": 0.0 / M,  # Experimental model, often free
-    "gemini-embedding-001": 0.15 / M,  # Check current pricing
+    # Experimental model, no longer on Google's pricing page.
+    "gemini-embedding-exp-03-07": 0.0 / M,
+    "gemini-embedding-001": 0.15 / M,
+    # Text rate; image, audio and video inputs cost more.
+    "gemini-embedding-2": 0.20 / M,
 }
 
 def get_client_model(model_name: str) -> tuple[Union[openai.OpenAI, str], str]:
