@@ -151,14 +151,14 @@ For instance, to load [configs/inference/single\_node.yaml](../configs/inference
 [configs/inference/single\_gpu.yaml](../configs/inference/single_gpu.yaml), `inference@_global_: single_gpu`
 should be changed to `inference@_global_: single_node`.
 
-## Guidelines for writing task
+## Guidelines for writing tasks
 
 To minimize failed patch attempts, try to keep the model within what the evaluation
 environment provides and ensure that this environment is sufficient for the task.
 In particular,
 
 - your initial program should import everything the evolved code may use,
-preferrably outside of the evolve code, including modules or libraries
+preferably outside of the evolve code, including modules or libraries
 that are not used in the initial program.
 - your system message (`task_sys_msg`) should state that these imports are
 available and that no other imports are allowed.
