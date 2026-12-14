@@ -13,3 +13,8 @@ task_sys_msg: |
 
   Keep the function signature unchanged, return a numpy array of shape (12, 2),
   and make sure that the program runs in a few seconds.
+
+  The program already imports everything you may use: the standard modules
+  itertools and math, numpy (as np), and scipy's optimize and spatial modules
+  (e.g. optimize.minimize, spatial.distance.pdist, spatial.Voronoi). Don't add
+  any other import.

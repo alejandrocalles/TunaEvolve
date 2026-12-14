@@ -138,9 +138,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--gradient-accumulation-steps", type=int, default=2)
     parser.add_argument("--max-length", type=int, default=2048)
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
-    parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
+    parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
     parser.add_argument("--serve", action="store_true", help="Serve the final model with vLLM and query it")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For --serve")
+    parser.add_argument(
+        "--vllm-dtype",
+        choices=["auto", "bfloat16", "float", "float16", "float32", "half"],
+        default=None,
+        help="dtype of the served model's weights in vLLM (default: VLLMConfig's); for --serve",
+    )
     parser.add_argument(
         "--max-model-len",
         type=lambda value: int(value) if value.isdigit() else value,
@@ -302,6 +308,7 @@ def serve_and_query(args: argparse.Namespace, model_dir: Path, programs: List, o
             gpu_memory_utilization=args.gpu_memory_utilization,
             log_dir=output_dir / "vllm_logs",
             **({"max_model_len": args.max_model_len} if args.max_model_len is not None else {}),
+            **({"dtype": args.vllm_dtype} if args.vllm_dtype is not None else {}),
         ),
     )
     with server:

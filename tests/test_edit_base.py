@@ -382,7 +382,7 @@ def old_func():
     # extract_between returns "none" when it can't find the pattern
     # After our fix, this should be treated as an error
     assert num_applied == 0
-    assert error == "Could not extract code from patch string"
+    assert error.startswith("Could not extract the program from your reply")
     assert output_path is None
     assert updated_content == original_content  # Should return original content
 

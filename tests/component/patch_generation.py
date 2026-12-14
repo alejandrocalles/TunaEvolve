@@ -177,6 +177,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--min-seconds-between-requests", type=float, default=1.0)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For a local model")
     parser.add_argument(
+        "--vllm-dtype",
+        choices=["auto", "bfloat16", "float", "float16", "float32", "half"],
+        default=None,
+        help="dtype of the served model's weights in vLLM (default: VLLMConfig's); for a local model",
+    )
+    parser.add_argument(
         "--max-model-len",
         type=lambda value: int(value) if value.isdigit() else value,
         default=None,
@@ -266,6 +272,7 @@ def main() -> None:
                 gpu_memory_utilization=args.gpu_memory_utilization,
                 log_dir=output_dir / "vllm_logs",
                 **({"max_model_len": args.max_model_len} if args.max_model_len is not None else {}),
+                **({"dtype": args.vllm_dtype} if args.vllm_dtype is not None else {}),
             ),
         )
         with server:
@@ -294,7 +301,7 @@ def report(runner, recorder: QueryRecorder, args: argparse.Namespace, output_dir
             "first_reply_status": metadata.get("first_reply_status"),
             "correct": bool(p.correct),
             "score": p.combined_score,
-            "error": None if metadata.get("patch_attempt") else metadata.get("error_attempt"),
+            "error": metadata.get("error_attempt"),
         })
     logger.info("Programs (attempt = patch attempt of the valid patch, 0 = no valid patch):\n" + "\n".join(
         f"  gen {r['generation']} branch {r['branch']}: {r['patch_type']:<5} attempt={r['patch_attempt']} "

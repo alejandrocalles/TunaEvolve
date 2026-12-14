@@ -103,8 +103,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-parallel-queries", type=int, default=8)
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
-    parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16")
+    parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
+    parser.add_argument(
+        "--vllm-dtype",
+        choices=["auto", "bfloat16", "float", "float16", "float32", "half"],
+        default=None,
+        help="dtype of the served model's weights in vLLM (default: VLLMConfig's)",
+    )
     parser.add_argument(
         "--max-model-len",
         type=lambda value: int(value) if value.isdigit() else value,
@@ -169,6 +175,7 @@ def build_launcher(args: argparse.Namespace, output_dir: Path):
         gpu_memory_utilization=args.gpu_memory_utilization,
         log_dir=output_dir / "vllm_logs",
         **({"max_model_len": args.max_model_len} if args.max_model_len is not None else {}),
+        **({"dtype": args.vllm_dtype} if args.vllm_dtype is not None else {}),
     )
 
     runner = TunaEvolutionRunner(evo_config=evo_config, job_config=job_config, db_config=db_config, verbose=True)

@@ -453,6 +453,7 @@ class PatchJob:
         self.meta_patch_data |= {
             "api_costs": self.api_cost,
             "num_applied": num_applied_attempt,
+            "error_attempt": None,
             "patch_name": patch_name,
             "patch_description": patch_description,
             "patch_attempt": patch_attempt_index + 1,

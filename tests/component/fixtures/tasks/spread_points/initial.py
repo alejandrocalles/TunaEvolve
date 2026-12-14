@@ -1,6 +1,13 @@
 """Toy task: place points in the unit square so that they are as spread out as possible."""
 
+# Everything the evolved code may use. The task message tells the model not to
+# add imports: code outside the EVOLVE-BLOCK is not evolved, and libraries that
+# aren't imported here may be missing from the evaluation environment.
+import itertools
+import math
+
 import numpy as np
+from scipy import optimize, spatial
 
 NUM_POINTS = 12
 

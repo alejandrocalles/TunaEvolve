@@ -561,6 +561,29 @@ def _create_no_evolve_block_error(original_text: str, operation: str) -> str:
     return "\n".join(error_parts)
 
 
+_BLOCK_MARKERS = [
+    ("<<<<<<< SEARCH", re.compile(r"^\s*<{7}\s*SEARCH\s*$", re.MULTILINE)),
+    ("=======", re.compile(r"^\s*={7}\s*$", re.MULTILINE)),
+    (">>>>>>> REPLACE", re.compile(r"^\s*>{7}\s*REPLACE\s*$", re.MULTILINE)),
+]
+
+
+def _create_no_blocks_error(patch_text: str) -> str:
+    """Error message for a reply from which no SEARCH/REPLACE block can be parsed."""
+    found = ", ".join(
+        f"{len(pattern.findall(patch_text))} '{marker}'" for marker, pattern in _BLOCK_MARKERS
+    )
+    return (
+        f"No SEARCH/REPLACE block could be parsed from your reply (found {found}). "
+        "Each block must have exactly this structure:\n\n"
+        "<<<<<<< SEARCH\n"
+        "<lines copied verbatim from the current program>\n"
+        "=======\n"
+        "<the new lines>\n"
+        ">>>>>>> REPLACE"
+    )
+
+
 def apply_search_replace(
     patch_text: str,
     original: str,
@@ -723,6 +746,10 @@ def apply_diff_patch(
         error_message = str(e)
         # Return original content, 0 applied, no output path, error msg
         return updated_content, 0, None, error_message, None, None
+
+    if num_applied == 0:
+        # no block could be parsed: report why instead of writing an unchanged program
+        return updated_content, 0, None, _create_no_blocks_error(patch_str), None, None
 
     if language == "python":
         suffix = ".py"

@@ -1,0 +1,64 @@
+```text
+<NAME>
+voronoi_initialization
+</NAME>
+
+<DESCRIPTION>
+The provided context programs use random placement as a baseline. This approach is inherently limited as it doesn't consider the spatial relationships between points. The goal is to improve the minimum distance, which implies better spatial distribution.  I've been inspired by Voronoi diagrams and their ability to naturally partition space based on proximity. This algorithm initializes the points by first generating a Voronoi diagram on a grid of points within the unit square.  Then, it selects the centroids of the Voronoi cells as the initial point locations. This tends to produce a more even distribution than random placement, leading to a higher minimum distance.  The grid density is a parameter that can be adjusted; a higher density leads to more Voronoi cells and potentially better initial distribution, but also increases computation time.  After the Voronoi initialization, a small amount of random perturbation is applied to the points to escape local minima and improve the final score. The perturbation ensures that the points are not exactly at the Voronoi centroids, as this could lead to a degenerate configuration.
+</DESCRIPTION>
+
+<CODE>
+import numpy as np
+from scipy.spatial import Voronoi
+
+NUM_POINTS = 12
+
+
+# EVOLVE-BLOCK-START
+def place_points(num_points: int, rng: np.random.Generator) -> np.ndarray:
+    """Returns an array of shape (num_points, 2) with coordinates in [0, 1].
+
+    The goal is to maximize the minimum distance between any two points.
+    This implementation uses Voronoi diagram initialization followed by perturbation.
+    """
+
+    grid_density = 10  # Adjust this parameter for finer or coarser grid
+    grid_x = np.linspace(0, 1, grid_density)
+    grid_y = np.linspace(0, 1, grid_density)
+    grid = np.array([(x, y) for x in grid_x for y in grid_y])
+
+    vor = Voronoi(grid)
+
+    # Select Voronoi vertices to use as initial points
+    initial_points = []
+    for region in vor.regions:
+        if -1 not in region and len(region) > 0:  # Check for bounded regions
+            vertices = vor.vertices[region]
+            if len(vertices) > 0:
+                centroid_x = np.mean(vertices[:, 0])
+                centroid_y = np.mean(vertices[:, 1])
+                initial_points.append([centroid_x, centroid_y])
+    
+    # If not enough Voronoi cells, fall back to random points.
+    if len(initial_points) < num_points:
+        initial_points = rng.uniform(0.0, 1.0, size=(num_points, 2)).tolist()
+    else:
+        initial_points = initial_points[:num_points]
+
+    initial_points = np.array(initial_points)
+
+    # Perturb the points slightly
+    perturbation = rng.normal(0, 0.01, size=(num_points, 2))
+    points = initial_points + perturbation
+    points = np.clip(points, 0.0, 1.0)  # Ensure points remain within [0, 1]
+
+    return points
+# EVOLVE-BLOCK-END
+
+
+def run_experiment(seed: int = 0) -> np.ndarray:
+    """Entry point called by the evaluator."""
+    rng = np.random.default_rng(seed)
+    return np.asarray(place_points(NUM_POINTS, rng), dtype=float)
+```
+</CODE>

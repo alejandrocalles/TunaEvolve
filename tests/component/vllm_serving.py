@@ -140,7 +140,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", required=True, help="Hugging Face model id or local path of the model to serve")
     parser.add_argument("--served-model-name", default=None, help="Name the model is served under (default: --model)")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
-    parser.add_argument("--dtype", default="auto", choices=["auto", "bfloat16", "float16", "float32"])
+    parser.add_argument(
+        "--vllm-dtype",
+        choices=["auto", "bfloat16", "float", "float16", "float32", "half"],
+        default=None,
+        help="dtype of the served model's weights in vLLM (default: VLLMConfig's)",
+    )
     parser.add_argument(
         "--max-model-len",
         type=lambda value: int(value) if value.isdigit() else value,
@@ -168,18 +173,19 @@ def main() -> None:
     served_model_name = args.served_model_name or args.model
     log_dir = output_dir / "vllm_logs"
     config_kwargs = {"max_model_len": args.max_model_len} if args.max_model_len is not None else {}
+    if args.vllm_dtype is not None:
+        config_kwargs["dtype"] = args.vllm_dtype
     server = VLLMServer(
         model_path_or_id=args.model,
         served_model_name=served_model_name,
         config=VLLMConfig(
             gpu_memory_utilization=args.gpu_memory_utilization,
-            dtype=args.dtype,
             log_dir=log_dir,
             **config_kwargs,
         ),
         port=PORT,
     )
-    logger.info(f"Context length (max_model_len): {server.config.max_model_len}")
+    logger.info(f"Context length (max_model_len): {server.config.max_model_len}, weights dtype: {server.config.dtype}")
     checks = Checks(output_dir)
 
     # VLLMServer.start doesn't start a server if the port is taken, so the
