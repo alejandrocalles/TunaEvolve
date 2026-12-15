@@ -152,6 +152,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
     parser.add_argument(
+        "--gradient-checkpointing",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Recompute activations in training to save GPU memory (slower)",
+    )
+    parser.add_argument(
         "--dpo-checkpoints",
         type=Path,
         default=None,
@@ -200,7 +206,11 @@ def main() -> None:
         warmup_ratio=0.1,
         max_length=args.max_length,
     )
-    hardware = HardwareConfig(fp16=args.precision == "fp16", bf16=args.precision == "bf16")
+    hardware = HardwareConfig(
+        fp16=args.precision == "fp16",
+        bf16=args.precision == "bf16",
+        gradient_checkpointing=args.gradient_checkpointing,
+    )
     lora = LoRAConfig(
         enabled=args.lora,
         r=16,

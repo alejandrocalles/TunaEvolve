@@ -70,6 +70,7 @@ training_config:
     _target_: shinka.train.configuration.HardwareConfig
     fp16: false                                            # whether fp16 should be used
     bf16: true                                             # whether bf16 should be used
+    gradient_checkpointing: false                          # recompute activations to save GPU memory (slower)
 
   lora:                                                    # parameters related to Low-Rank Adaptation
     _target_: shinka.train.configuration.LoRAConfig

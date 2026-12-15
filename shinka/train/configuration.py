@@ -4,8 +4,21 @@ import peft
 
 @dataclasses.dataclass
 class HardwareConfig:
+    """Precision and memory settings of training.
+
+    Attributes:
+        fp16:
+            Train with fp16 mixed precision.
+        bf16:
+            Train with bf16 mixed precision (Ampere GPUs or newer).
+        gradient_checkpointing:
+            Recompute the activations during the backward pass instead of
+            storing them, which uses much less GPU memory for slower
+            training (roughly 20-30%).
+    """
     fp16: bool = True
     bf16: bool = False
+    gradient_checkpointing: bool = False
 
 @dataclasses.dataclass
 class LoRAConfig:

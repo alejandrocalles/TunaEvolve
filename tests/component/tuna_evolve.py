@@ -11,6 +11,8 @@ Requirements:
 Usage:
     uv run tests/component/tuna_evolve.py --model google/gemma-3-4b-it
     uv run tests/component/tuna_evolve.py --model google/gemma-3-4b-it --generations 8 --no-lora
+    uv run tests/component/tuna_evolve.py --model google/gemma-3-12b-it \
+        --batch-size 1 --gradient-accumulation-steps 16 --gradient-checkpointing
 """
 import argparse
 import asyncio
@@ -114,8 +116,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-tokens", type=int, default=None, help="Output token limit (default: the LLM client's)")
     parser.add_argument("--max-parallel-queries", type=int, default=8)
     parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=4, help="Preference pairs per training step")
+    parser.add_argument("--gradient-accumulation-steps", type=int, default=4)
+    parser.add_argument("--max-length", type=int, default=2048, help="Max tokens of prompt + response in training")
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
+    parser.add_argument(
+        "--gradient-checkpointing",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Recompute activations in training to save GPU memory (slower)",
+    )
     parser.add_argument(
         "--dpo-checkpoints",
         type=Path,
@@ -203,8 +214,17 @@ def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: 
         base_output_dir=str(checkpoints_dir),
         logging_steps=1,
         evotune=EvoTuneConfig(training_enabled=True, num_generations_per_period=args.generations_per_period),
-        hardware=HardwareConfig(fp16=args.precision == "fp16", bf16=args.precision == "bf16"),
-        hyperparameters=DPOHyperparameters(epochs=args.epochs, max_length=2048),
+        hardware=HardwareConfig(
+            fp16=args.precision == "fp16",
+            bf16=args.precision == "bf16",
+            gradient_checkpointing=args.gradient_checkpointing,
+        ),
+        hyperparameters=DPOHyperparameters(
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            gradient_accumulation_steps=args.gradient_accumulation_steps,
+            max_length=args.max_length,
+        ),
         lora=LoRAConfig(enabled=args.lora, target_modules=["q_proj", "v_proj", "k_proj", "o_proj"]),
     )
     vllm_config = VLLMConfig(

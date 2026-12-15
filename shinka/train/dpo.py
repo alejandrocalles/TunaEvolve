@@ -99,6 +99,8 @@ def launch_dpo(
         bf16=hardware_config.bf16,
         # TRL loads the model in float32 unless told otherwise
         model_init_kwargs={"dtype": weights_dtype},
+        # TRL enables the input gradients that LoRA needs with gradient checkpointing
+        gradient_checkpointing=hardware_config.gradient_checkpointing,
 
         # logging
         logging_steps=logging_steps,
