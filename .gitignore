@@ -178,4 +178,8 @@ cython_debug/
 tests/component/outputs/
 
 # Logs
-/logs/
+/logs
+
+# Git worktrees
+
+/worktrees/
