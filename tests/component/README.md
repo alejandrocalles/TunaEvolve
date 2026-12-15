@@ -59,6 +59,11 @@ To change a setting without an option, edit the config objects in the script.
   checkpoints, vLLM logs (`vllm_logs/vllm.out` and `vllm.err`; only
   `vllm_serving.py` also copies them into the test log), and `report.json`
   for patch generation.
+- Checkpoints are full models (several GB each). To save them elsewhere,
+  e.g. on a larger disk, pass `--dpo-checkpoints <root>` to `dpo_training.py`
+  or `tuna_evolve.py`: they go to `<root>/<script>_<timestamp>_<model>/`
+  (e.g. `tuna_evolve_20261215_011826_google--gemma-3-12b-it`), with the same
+  timestamp as the run's output folder.
 - To debug a model that doesn't serve (e.g. after `dpo_training.py --serve`
   fails), run `vllm_serving.py --model <path to the saved model>`.
 - Thresholds of `patch_generation.py` can be adjusted, e.g.

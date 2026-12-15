@@ -36,6 +36,16 @@ def min_pairwise_distance(points: np.ndarray) -> float:
 
 
 def aggregate(results: List[np.ndarray]) -> Dict[str, Any]:
+    # run_shinka_eval aggregates every run, invalid ones included: score them 0,
+    # otherwise e.g. fewer points than required would score higher
+    errors = [error for valid, error in map(validate, results) if not valid]
+    if errors:
+        return {
+            "combined_score": 0.0,
+            "public": {"min_distance": 0.0},
+            "private": {},
+            "text_feedback": f"The points are invalid ({errors[0]}), so the score is 0.",
+        }
     scores = [min_pairwise_distance(points) for points in results]
     score = float(np.mean(scores))
     return {

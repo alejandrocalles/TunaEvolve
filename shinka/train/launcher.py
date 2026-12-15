@@ -1,10 +1,11 @@
 import gc
 import pathlib
 import logging
+import shutil
 from typing import Optional
 
 import torch
-from transformers import AutoModelForCausalLM, AutoProcessor
+from huggingface_hub import list_repo_files, snapshot_download
 
 from shinka.core import TunaEvolutionRunner
 from .dpo import launch_dpo
@@ -63,14 +64,8 @@ class TunaEvolveLauncher:
         if (model_id := self._get_model_id()) is None:
             return
 
-        logger.info(f"Loading model {model_id}...")
-        model = AutoModelForCausalLM.from_pretrained(model_id)
-        processor = AutoProcessor.from_pretrained(model_id)
-
         period_index = 0
-        logger.info(f"Saving model for period 0 to {self._save_dir(period_index=period_index)}...")
-        model.save_pretrained(self._save_dir(period_index=period_index))
-        processor.save_pretrained(self._save_dir(period_index=period_index))
+        self._copy_base_model(model_id, self._save_path(period_index=period_index))
 
         num_generations_per_period = self.training_config.evotune.num_generations_per_period
 
@@ -116,6 +111,35 @@ class TunaEvolveLauncher:
             torch.cuda.empty_cache()
             period_index += 1
     
+    @staticmethod
+    def _copy_base_model(model_id: str, destination: pathlib.Path) -> None:
+        """Copies the files of the base model to `destination`, which is served
+        during the first evolution period and trained in the first training period.
+
+        The files are copied rather than loaded and saved again with
+        `from_pretrained`/`save_pretrained`, which would hold the whole model in
+        RAM (in float32 unless a dtype is given) only to write it back to disk.
+
+        Args:
+            model_id:
+                A local folder of weights, or a Hugging Face model id, whose
+                files are downloaded to the Hugging Face cache first.
+            destination:
+                The folder to copy the files to; it must not exist yet.
+        """
+        source = pathlib.Path(model_id)
+        if not source.is_dir():
+            logger.info(f"Downloading model {model_id}...")
+            # skip weights in formats that transformers and vLLM don't load here:
+            # original checkpoints (e.g. `original/*.pth`), GGUF, ONNX, TF, Flax...
+            ignore_patterns = ["original/*", "*.pth", "*.pt", "*.gguf", "*.onnx", "*.h5", "*.msgpack", "*.ot"]
+            if any(name.endswith(".safetensors") for name in list_repo_files(model_id)):
+                ignore_patterns.append("*.bin")
+            source = pathlib.Path(snapshot_download(model_id, ignore_patterns=ignore_patterns))
+        logger.info(f"Copying model {model_id} for period 0 to {destination}...")
+        # the Hugging Face cache holds symlinks to its blobs: copy the files they point to
+        shutil.copytree(source, destination, symlinks=False, ignore=shutil.ignore_patterns(".cache"))
+
     def _checkpoints_dir_is_fresh(self) -> bool:
         """Checks that no checkpoints from a previous run would be overwritten.
 

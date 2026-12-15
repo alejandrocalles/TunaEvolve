@@ -52,6 +52,18 @@ def create_output_dir() -> Path:
     return output_dir
 
 
+def create_checkpoints_dir(root: Optional[Path], output_dir: Path, model: str) -> Path:
+    """The folder for the checkpoints: the output folder by default, or
+    `<root>/<test>_<timestamp>_<model>` (named like the output folder), e.g.
+    `dpo_training_20261215_011826_google--gemma-3-12b-it`."""
+    if root is None:
+        return output_dir
+    model_name = Path(model).name if Path(model).is_dir() else model.strip("/").replace("/", "--")
+    checkpoints_dir = root.expanduser().resolve() / f"{TEST_NAME}_{output_dir.name}_{model_name}"
+    checkpoints_dir.mkdir(parents=True)
+    return checkpoints_dir
+
+
 def setup_logging(output_dir: Path) -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -139,6 +151,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-length", type=int, default=2048)
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
+    parser.add_argument(
+        "--dpo-checkpoints",
+        type=Path,
+        default=None,
+        help="Root folder for the checkpoints, saved to <root>/dpo_training_<timestamp>_<model> "
+             "(default: the run's output folder)",
+    )
     parser.add_argument("--serve", action="store_true", help="Serve the final model with vLLM and query it")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For --serve")
     parser.add_argument(
@@ -160,7 +179,7 @@ def main() -> None:
     args = parse_args()
     output_dir = create_output_dir()
     setup_logging(output_dir)
-    (output_dir / "args.json").write_text(json.dumps(vars(args), indent=2))
+    (output_dir / "args.json").write_text(json.dumps(vars(args), indent=2, default=str))
 
     import torch
 
@@ -214,9 +233,11 @@ def main() -> None:
     # ==========================================================================
     #       Training periods
     # ==========================================================================
+    checkpoints_root = create_checkpoints_dir(args.dpo_checkpoints, output_dir, args.model)
+    logger.info(f"Checkpoints: {checkpoints_root}")
     model_dir = args.model
     for period in range(1, args.periods + 1):
-        checkpoints_dir = output_dir / f"period_{period}"
+        checkpoints_dir = checkpoints_root / f"period_{period}"
         save_dir = checkpoints_dir / "latest"
         logger.info(f"Training period {period}: {model_dir} -> {save_dir}")
         start = time.time()

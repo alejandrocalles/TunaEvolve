@@ -11,6 +11,26 @@ from .rate_limiting import rate_limited
 logger = logging.getLogger(__name__)
 
 
+def incomplete_reason(response, model: str, kwargs: dict) -> Optional[str]:
+    """The reason why a response is incomplete, or None if it is complete.
+
+    The OpenAI-compatible endpoint reports `finish_reason="stop"` for complete
+    responses and "length" for responses cut off by `max_tokens`, whether they
+    are cut off while thinking or while answering (thinking tokens count
+    towards `max_tokens`). Other reasons (e.g. "content_filter") also mean
+    that the content can't be used as a complete reply.
+    """
+    finish_reason = response.choices[0].finish_reason
+    if finish_reason in (None, "stop"):
+        return None
+    output_tokens = response.usage.total_tokens - response.usage.prompt_tokens
+    logger.warning(
+        f"Gemini - incomplete response from {model} (finish_reason: {finish_reason}) after "
+        f"{output_tokens} output tokens, max_tokens={kwargs.get('max_tokens')}"
+    )
+    return finish_reason
+
+
 def backoff_handler(details):
     exc = details.get("exception")
     if exc:
@@ -96,6 +116,7 @@ def query_gemini(
         output_cost=output_cost,
         thought=thought,
         model_posteriors=model_posteriors,
+        incomplete_reason=incomplete_reason(response, model, kwargs),
     )
     return result
 
@@ -178,5 +199,6 @@ async def query_gemini_async(
         output_cost=output_cost,
         thought=thought,
         model_posteriors=model_posteriors,
+        incomplete_reason=incomplete_reason(response, model, kwargs),
     )
     return result

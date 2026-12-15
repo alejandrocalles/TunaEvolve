@@ -50,6 +50,18 @@ def create_output_dir() -> Path:
     return output_dir
 
 
+def create_checkpoints_dir(root: Path | None, output_dir: Path, model: str) -> Path:
+    """The folder for the checkpoints: `<output_dir>/dpo_checkpoints` by default, or
+    `<root>/<test>_<timestamp>_<model>` (named like the output folder), e.g.
+    `tuna_evolve_20261215_011826_google--gemma-3-12b-it`."""
+    if root is None:
+        return output_dir / "dpo_checkpoints"
+    model_name = Path(model).name if Path(model).is_dir() else model.strip("/").replace("/", "--")
+    checkpoints_dir = root.expanduser().resolve() / f"{TEST_NAME}_{output_dir.name}_{model_name}"
+    checkpoints_dir.mkdir(parents=True)
+    return checkpoints_dir
+
+
 def setup_logging(output_dir: Path) -> None:
     logging.basicConfig(
         level=logging.INFO,
@@ -104,6 +116,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
+    parser.add_argument(
+        "--dpo-checkpoints",
+        type=Path,
+        default=None,
+        help="Root folder for the checkpoints, saved to <root>/tuna_evolve_<timestamp>_<model> "
+             "(default: the run's output folder)",
+    )
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
     parser.add_argument(
         "--vllm-dtype",
@@ -117,10 +136,27 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="vLLM context length, as tokens or in vLLM's format, e.g. 4096 or 8K (default: VLLMConfig's)",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.model.startswith("local-"):
+        parser.error(f"--model takes a bare Hugging Face model id, the test adds the 'local-' prefix: "
+                     f"use --model {args.model.removeprefix('local-')}")
+    return args
 
 
-def build_launcher(args: argparse.Namespace, output_dir: Path):
+def check_model_exists(model: str) -> None:
+    """Fails early, before generation 0 runs, if `model` cannot be loaded for training."""
+    from transformers import AutoConfig
+
+    try:
+        AutoConfig.from_pretrained(model)
+    except OSError as error:
+        raise ValueError(
+            f"--model {model} must be a Hugging Face model id or a local folder of weights, "
+            f"since the model is served with vLLM and trained (gated models need `huggingface-cli login`)"
+        ) from error
+
+
+def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: Path):
     from shinka.core import EvolutionConfig, TunaEvolutionRunner
     from shinka.database import DatabaseConfig
     from shinka.launch import LocalJobConfig
@@ -164,7 +200,7 @@ def build_launcher(args: argparse.Namespace, output_dir: Path):
     job_config = LocalJobConfig(eval_program_path=str(task_dir / task["evaluator"]))
     training_config = DPOTrainingConfig(
         model_id=args.model,
-        base_output_dir=str(output_dir / "dpo_checkpoints"),
+        base_output_dir=str(checkpoints_dir),
         logging_steps=1,
         evotune=EvoTuneConfig(training_enabled=True, num_generations_per_period=args.generations_per_period),
         hardware=HardwareConfig(fp16=args.precision == "fp16", bf16=args.precision == "bf16"),
@@ -191,19 +227,22 @@ def main() -> None:
     args = parse_args()
     output_dir = create_output_dir()
     setup_logging(output_dir)
-    (output_dir / "args.json").write_text(json.dumps(vars(args), indent=2))
+    (output_dir / "args.json").write_text(json.dumps(vars(args), indent=2, default=str))
 
     import torch
 
     if not torch.cuda.is_available():
         skip("requires a GPU")
+    check_model_exists(args.model)
     # ProgramDatabase always creates an OpenAI embedding client, which fails
     # without an API key, even when no embedding model is used (as here)
     os.environ.setdefault("OPENAI_API_KEY", "placeholder-not-used")
 
     from shinka.vllm import VLLMServer
 
-    launcher = build_launcher(args, output_dir)
+    checkpoints_dir = create_checkpoints_dir(args.dpo_checkpoints, output_dir, args.model)
+    logger.info(f"Checkpoints: {checkpoints_dir}")
+    launcher = build_launcher(args, output_dir, checkpoints_dir)
     runner = launcher.evolution_runner
 
     # record which model each vLLM server serves
@@ -244,7 +283,7 @@ def main() -> None:
         directory = launcher._save_path(period_index=period_index)
         files = {p.name for p in directory.iterdir()} if directory.is_dir() else set()
         checks.check(
-            f"{directory.relative_to(output_dir)} holds a full model",
+            f"{directory.relative_to(checkpoints_dir)} holds a full model",
             "config.json" in files and "adapter_config.json" not in files,
             f"files: {sorted(files)}",
         )
