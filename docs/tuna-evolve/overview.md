@@ -47,7 +47,7 @@ Should be placed in [configs/training/](../configs/training/).
 training_config:
   _target_: shinka.train.configuration.DPOTrainingConfig
   model_id: "google/gemma-3-12b-it"                        # the model id, should match the one in the evolution config, but without any "local-" prefix
-  base_output_dir: "dpo_checkpoints"                       # the name of the directory where the checkpoints should be saved, relative to the results directory
+  base_output_dir: ${output_dir}/dpo_checkpoints           # the directory where the checkpoints are saved; must not already contain checkpoints
   logging_steps: 10                                        # the number of training steps between logging
 
   evotune:                                                 # parameters specific to the EvoTune algorithm
@@ -65,12 +65,12 @@ training_config:
     lr_scheduler: "cosine"
     warmup_ratio: 0.1
     max_length: 2048
-    max_prompt_length: 1024
 
   hardware:                                                # parameters related to hardware/precision
     _target_: shinka.train.configuration.HardwareConfig
-    fp16: true                                             # whether fp16 should be used
-    bf16: false                                            # whether bf16 should be used
+    fp16: false                                            # whether fp16 should be used
+    bf16: true                                             # whether bf16 should be used
+    gradient_checkpointing: false                          # recompute activations to save GPU memory (slower)
 
   lora:                                                    # parameters related to Low-Rank Adaptation
     _target_: shinka.train.configuration.LoRAConfig
@@ -106,6 +106,7 @@ vllm_config:
   pipeline_parallel_size: 1                             # if greater than 1, enables pipeline parallelism
   trust_remote_code: false                              # whether to trust custom LLM architectures (usually not necessary)
   dtype: auto                                           # one of [auto, half, float16, bfloat16, float, float32]
+  max_model_len: 8K                                     # the maximum context length (prompt + reply), e.g. 8K or 16384
   log_dir: vllm_logs                                    # the directory where vllm logs should be saved
 ```
 
@@ -150,4 +151,19 @@ entry under `defaults`.
 For instance, to load [configs/inference/single\_node.yaml](../configs/inference/single_node.yaml) instead of
 [configs/inference/single\_gpu.yaml](../configs/inference/single_gpu.yaml), `inference@_global_: single_gpu`
 should be changed to `inference@_global_: single_node`.
+
+## Guidelines for writing tasks
+
+To minimize failed patch attempts, try to keep the model within what the evaluation
+environment provides and ensure that this environment is sufficient for the task.
+In particular,
+
+- your initial program should import everything the evolved code may use,
+preferably outside of the evolve code, including modules or libraries
+that are not used in the initial program.
+- your system message (`task_sys_msg`) should state that these imports are
+available and that no other imports are allowed.
+
+See the `spread_points` toy task in
+[tests/component/fixtures/tasks/](../../tests/component/fixtures/tasks/) for an example.
 

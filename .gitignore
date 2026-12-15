@@ -173,3 +173,9 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+# Outputs of the component tests
+tests/component/outputs/
+
+# Logs
+/logs/

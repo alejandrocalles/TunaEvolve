@@ -4,8 +4,21 @@ import peft
 
 @dataclasses.dataclass
 class HardwareConfig:
+    """Precision and memory settings of training.
+
+    Attributes:
+        fp16:
+            Train with fp16 mixed precision.
+        bf16:
+            Train with bf16 mixed precision (Ampere GPUs or newer).
+        gradient_checkpointing:
+            Recompute the activations during the backward pass instead of
+            storing them, which uses much less GPU memory for slower
+            training (roughly 20-30%).
+    """
     fp16: bool = True
     bf16: bool = False
+    gradient_checkpointing: bool = False
 
 @dataclasses.dataclass
 class LoRAConfig:
@@ -25,7 +38,7 @@ class LoRAConfig:
             r=self.r,
             lora_alpha=self.alpha,
             lora_dropout=self.dropout,
-            target_modules=self.target_modules,
+            target_modules=list(self.target_modules),
             bias=self.bias,
             task_type=self.task_type,
         )
@@ -60,7 +73,6 @@ class DPOHyperparameters:
     lr_scheduler: str = "cosine"
     warmup_ratio: float = 0.1
     max_length: int = 1024
-    max_prompt_length: int = 512
 
 @dataclasses.dataclass
 class DPOTrainingConfig:

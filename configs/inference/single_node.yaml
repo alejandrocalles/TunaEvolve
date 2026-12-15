@@ -5,4 +5,5 @@ vllm_config:
   pipeline_parallel_size: 1
   trust_remote_code: false
   dtype: auto
+  max_model_len: 8K
   log_dir: vllm_logs

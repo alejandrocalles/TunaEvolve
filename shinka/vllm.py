@@ -20,6 +20,7 @@ class VLLMConfig:
     pipeline_parallel_size: int = 1
     dtype: Literal['auto', 'bfloat16', 'float', 'float16', 'float32', 'half'] = "auto"
     trust_remote_code: bool = False
+    max_model_len: int | str = "8K"
     log_dir: Optional[pathlib.Path] = None
     default_startup_timeout: int = 300
 
@@ -89,6 +90,7 @@ class VLLMServer:
             "--tensor-parallel-size", f"{self.config.tensor_parallel_size}",
             "--pipeline-parallel-size", f"{self.config.pipeline_parallel_size}",
             "--trust-remote-code" if self.config.trust_remote_code else "--no-trust-remote-code",
+            "--max-model-len", f"{self.config.max_model_len}",
             "--dtype", self.config.dtype,
         ]
 
@@ -114,7 +116,8 @@ class VLLMServer:
         if not self._wait_for_server_to_start(timeout=timeout):
             logger.error("Timeout waiting for vLLM server to start, exiting...")
             self.stop(timeout=30)
-            raise TimeoutError(f"vLLM server failed to start in {timeout}s")
+            logs = f" (see the logs in {self.config.log_dir})" if self.config.log_dir is not None else ""
+            raise TimeoutError(f"vLLM server failed to start in {timeout}s{logs}")
         
         logger.info(f"vLLM server started successfully at {self.address}")
 
@@ -134,19 +137,41 @@ class VLLMServer:
         connections = [c for c in psutil.net_connections() if c.laddr == (self.host, self.port)]
         if not connections:
             return VLLMServer.PortStatus.NOT_IN_USE
-        connection_pid = connections[0].pid
-        if self.process is not None and connection_pid == self.process.pid:
+        if any(self._is_this_server_process(c.pid) for c in connections):
             return VLLMServer.PortStatus.IN_USE_BY_THIS_VLLM_PROCESS
         return VLLMServer.PortStatus.IN_USE_BY_OTHER_PROCESS
 
+    def _is_this_server_process(self, pid: Optional[int]) -> bool:
+        """Whether `pid` is the server process or one of its descendants."""
+        if self.process is None or pid is None:
+            return False
+        if pid == self.process.pid:
+            return True
+        try:
+            children = psutil.Process(self.process.pid).children(recursive=True)
+        except psutil.NoSuchProcess:
+            return False
+        return any(child.pid == pid for child in children)
+
     def _wait_for_server_to_start(self, timeout: int) -> bool:
         """Wait for server to start using the port.
-        
+
+        vLLM only starts listening once the model is loaded and the server is
+        ready to accept requests.
+
         Returns:
             `True` if the server started successfully, `False` otherwise.
+
+        Raises:
+            RuntimeError: if the server process exits before it is ready.
         """
         start_time = time.time()
         while time.time() - start_time < timeout:
+            return_code = self.process.poll() if self.process is not None else None
+            if return_code is not None:
+                self.stop(timeout=30)
+                logs = f" (see the logs in {self.config.log_dir})" if self.config.log_dir is not None else ""
+                raise RuntimeError(f"vLLM server exited with code {return_code} before it was ready{logs}")
             if self._query_port_status() == VLLMServer.PortStatus.IN_USE_BY_THIS_VLLM_PROCESS:
                 return True
             time.sleep(1)
@@ -162,7 +187,10 @@ def kill_process_tree(
     timeout: Optional[int] = None
 ) -> None:
     """Recursively kills all the children of the given pid."""
-    parent = psutil.Process(pid)
+    try:
+        parent = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        return
     children = parent.children(recursive=True)
     for child in children:
         child.send_signal(signal.SIGTERM)

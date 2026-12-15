@@ -1,10 +1,80 @@
+import re
 from pathlib import Path
-from typing import Optional, Union
+from typing import List, Optional, Union
 from .apply_diff import write_git_diff, _mutable_ranges, EVOLVE_START, EVOLVE_END
 from shinka.llm import extract_between
 import logging
 
 logger = logging.getLogger(__name__)
+
+_FENCE_LINE = re.compile(r"^\s*```([\w+-]*)\s*$", re.MULTILINE)
+_PYTHON_IMPORT = re.compile(r"^\s*(?:import\s+[\w.]+|from\s+[\w.]+\s+import\s).*$")
+
+
+def _create_no_code_error(patch_str: str, language: str) -> str:
+    """Error message for a reply from which the program can't be extracted.
+
+    Says what is wrong with the reply's format, but doesn't extract the code
+    any other way: a reply in the wrong format stays an invalid patch.
+    """
+    code_section = extract_between(patch_str, "<CODE>", "</CODE>", False)
+    if not isinstance(code_section, str) or code_section == "none":
+        reason = "your reply has no <CODE> ... </CODE> section"
+    else:
+        fence_languages = [m.group(1) for m in _FENCE_LINE.finditer(code_section) if m.group(1)]
+        if not fence_languages:
+            reason = f"the code in <CODE> is not in a ```{language} code block"
+        elif fence_languages[0] == language:
+            reason = f"the ```{language} code block in <CODE> is not closed with ```"
+        else:
+            reason = (
+                f"the code in <CODE> is in a ```{fence_languages[0]} code block "
+                f"instead of a ```{language} code block"
+            )
+    return (
+        f"Could not extract the program from your reply: {reason}. "
+        f"Put the complete program inside <CODE> and </CODE>, in a ```{language} code block:\n\n"
+        f"<CODE>\n```{language}\n<the complete program>\n```\n</CODE>"
+    )
+
+
+def _lines_outside_evolve_blocks(text: str) -> List[str]:
+    """The lines before the first EVOLVE-BLOCK-START, between blocks and after the last EVOLVE-BLOCK-END."""
+    lines, inside = [], False
+    for line in text.splitlines():
+        if EVOLVE_START.search(line):
+            inside = True
+        elif EVOLVE_END.search(line):
+            inside = False
+        elif not inside:
+            lines.append(line)
+    return lines
+
+
+def _discarded_imports(patch_code: str, original: str, language: str) -> List[str]:
+    """Imports that a patch with EVOLVE-BLOCK markers adds outside of the blocks.
+
+    Only the code inside the blocks is kept, so the program would lose them.
+    """
+    if language != "python":
+        return []
+    original_imports = {line.strip() for line in original.splitlines() if _PYTHON_IMPORT.match(line)}
+    return [
+        line.strip()
+        for line in _lines_outside_evolve_blocks(patch_code)
+        if _PYTHON_IMPORT.match(line) and line.strip() not in original_imports
+    ]
+
+
+def _create_discarded_imports_error(imports: List[str]) -> str:
+    listed = "\n".join(imports)
+    return (
+        "Your program adds imports outside of the EVOLVE-BLOCK:\n\n"
+        f"{listed}\n\n"
+        "Only the code between EVOLVE-BLOCK-START and EVOLVE-BLOCK-END is kept, so these "
+        "lines would be discarded and the program would fail. Remove them, or move them "
+        "inside the EVOLVE-BLOCK if the task allows new imports."
+    )
 
 
 def apply_full_patch(
@@ -45,7 +115,7 @@ def apply_full_patch(
         or isinstance(extracted_code, dict)
         or extracted_code == "none"
     ):
-        error_message = "Could not extract code from patch string"
+        error_message = _create_no_code_error(patch_str, language)
         return original, 0, None, error_message, None, None
 
     patch_code = str(extracted_code)
@@ -77,6 +147,14 @@ def apply_full_patch(
         patch_has_end = EVOLVE_END.search(patch_code) is not None
         patch_has_both = patch_has_start and patch_has_end
         patch_has_none = not patch_has_start and not patch_has_end
+
+        if patch_has_start:
+            # what precedes EVOLVE-BLOCK-START (and follows EVOLVE-BLOCK-END)
+            # in the patch is replaced by the original's immutable code
+            discarded_imports = _discarded_imports(patch_code, original, language)
+            if discarded_imports:
+                error_message = _create_discarded_imports_error(discarded_imports)
+                return original, 0, None, error_message, None, None
 
         if patch_has_both:
             # Patch contains both EVOLVE-BLOCK markers, extract from them

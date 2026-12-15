@@ -4,10 +4,46 @@ import openai
 from .pricing import OPENAI_MODELS
 from .result import QueryResult
 import logging
-from typing import Optional
+from typing import Optional, Tuple
 from .rate_limiting import rate_limited
 
 logger = logging.getLogger(__name__)
+
+
+def should_give_up(exc: Exception) -> bool:
+    """Do not retry client errors (e.g. 400 Bad Request) that will fail again,
+    except for timeouts, conflicts and rate limits."""
+    return (
+        isinstance(exc, openai.APIStatusError)
+        and 400 <= exc.status_code < 500
+        and exc.status_code not in (408, 409, 429)
+    )
+
+
+def parse_response(response, model: str, kwargs: dict) -> Tuple[str, Optional[str]]:
+    """Returns the text content of a response and, if the response is
+    incomplete, the reason why (e.g. "max_output_tokens").
+
+    Reasoning tokens count towards `max_output_tokens`, so a response can be
+    cut off while reasoning (empty content) or while answering (partial content).
+    """
+    if response.status in ("failed", "cancelled"):
+        raise RuntimeError(f"OpenAI - response {response.status}: {response.error}")
+
+    incomplete_reason = None
+    if response.status == "incomplete":
+        details = response.incomplete_details
+        incomplete_reason = (details.reason if details is not None else None) or "unknown"
+        usage_details = getattr(response.usage, "output_tokens_details", None)
+        reasoning_tokens = getattr(usage_details, "reasoning_tokens", None)
+        logger.warning(
+            f"OpenAI - incomplete response from {model} (reason: {incomplete_reason}) after "
+            f"{response.usage.output_tokens} output tokens ({reasoning_tokens} reasoning tokens), "
+            f"max_output_tokens={kwargs.get('max_output_tokens')}"
+        )
+
+    # aggregates the text of all output messages, skipping reasoning items
+    return response.output_text, incomplete_reason
 
 
 def backoff_handler(details):
@@ -28,6 +64,7 @@ def backoff_handler(details):
     ),
     max_tries=20,
     max_value=20,
+    giveup=should_give_up,
     on_backoff=backoff_handler,
 )
 def query_openai(
@@ -51,11 +88,7 @@ def query_openai(
             ],
             **kwargs,
         )
-        try:
-            content = response.output[0].content[0].text
-        except Exception:
-            # Reasoning models - ResponseOutputMessage
-            content = response.output[1].content[0].text
+        content, incomplete_reason = parse_response(response, model, kwargs)
         new_msg_history.append({"role": "assistant", "content": content})
     else:
         response = client.responses.parse(
@@ -67,6 +100,7 @@ def query_openai(
             text_format=output_model,
             **kwargs,
         )
+        incomplete_reason = None
         content = response.output_parsed
         new_content = ""
         for i in content:
@@ -89,6 +123,7 @@ def query_openai(
         output_cost=output_cost,
         thought="",
         model_posteriors=model_posteriors,
+        incomplete_reason=incomplete_reason,
     )
     return result
 
@@ -103,6 +138,7 @@ def query_openai(
     ),
     max_tries=20,
     max_value=20,
+    giveup=should_give_up,
     on_backoff=backoff_handler,
 )
 @rate_limited
@@ -128,11 +164,7 @@ async def query_openai_async(
             ],
             **kwargs,
         )
-        try:
-            content = response.output[0].content[0].text
-        except Exception:
-            # Reasoning models - ResponseOutputMessage
-            content = response.output[1].content[0].text
+        content, incomplete_reason = parse_response(response, model, kwargs)
         new_msg_history.append({"role": "assistant", "content": content})
     else:
         response = await client.responses.parse(
@@ -144,6 +176,7 @@ async def query_openai_async(
             text_format=output_model,
             **kwargs,
         )
+        incomplete_reason = None
         content = response.output_parsed
         new_content = ""
         for i in content:
@@ -166,6 +199,7 @@ async def query_openai_async(
         output_cost=output_cost,
         thought="",
         model_posteriors=model_posteriors,
+        incomplete_reason=incomplete_reason,
     )
     return result
 

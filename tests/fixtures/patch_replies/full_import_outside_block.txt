@@ -1,0 +1,66 @@
+<NAME>
+voronoi_optimization
+</NAME>
+
+<DESCRIPTION>
+This approach draws inspiration from the concept of Voronoi diagrams and their relation to maximizing minimum distances. The core idea is to iteratively place points, ensuring that each new point is placed far from all previously placed points. Specifically, we create a Voronoi diagram for the existing points and place the next point in the center of the largest Voronoi cell. This process is repeated until all points are placed. The Voronoi diagram is constructed using SciPy's `voronoi` function.  The approach avoids the randomness of the original program and focuses on strategic placement. While computationally more intensive than random placement, it aims for a significantly better score, approaching the known optimal value of around 0.3888. The main insight is that maximizing the minimum distance between points is directly related to minimizing the area of Voronoi cells. By placing points in the largest Voronoi cell, we attempt to achieve this.  The initial points are placed randomly to seed the process, and the number of iterations is fixed.
+</DESCRIPTION>
+
+<CODE>
+```python
+"""Toy task: place points in the unit square so that they are as spread out as possible."""
+
+import numpy as np
+from scipy.spatial import Voronoi
+
+NUM_POINTS = 12
+
+
+# EVOLVE-BLOCK-START
+def place_points(num_points: int, rng: np.random.Generator) -> np.ndarray:
+    """Returns an array of shape (num_points, 2) with coordinates in [0, 1].
+
+    The goal is to maximize the minimum distance between any two points.
+    This baseline places the points uniformly at random.
+    """
+    points = np.zeros((num_points, 2))
+    # Initial random placement
+    for i in range(min(num_points, 4)):
+        points[i] = rng.uniform(0.0, 1.0, size=2)
+
+    for i in range(min(num_points, 4), num_points):
+        vor = Voronoi(points[:i])
+        # Find the largest Voronoi cell
+        regions = vor.regions
+        max_area = 0
+        max_region = None
+
+        for region in regions:
+            if -1 not in region and len(region) > 0:
+                area = 0
+                for vertex_index in region:
+                    vertex = vor.vertices[vertex_index]
+                    area += 0.5 * (vor.vertices[region[(region.index(vertex_index) + 1) % len(region)]][0] * vertex[1] - vertex[0] * vor.vertices[region[(region.index(vertex_index) + 1) % len(region)]][1])
+                if area > max_area:
+                    max_area = area
+                    max_region = region
+        
+        if max_region is not None:
+            # Place the new point at the centroid of the largest Voronoi cell
+            centroid_x = np.mean(vor.vertices[max_region, 0])
+            centroid_y = np.mean(vor.vertices[max_region, 1])
+            points[i] = np.array([centroid_x, centroid_y])
+        else:
+            # Fallback: random placement if Voronoi construction fails
+            points[i] = rng.uniform(0.0, 1.0, size=2)
+
+    return points
+# EVOLVE-BLOCK-END
+
+
+def run_experiment(seed: int = 0) -> np.ndarray:
+    """Entry point called by the evaluator."""
+    rng = np.random.default_rng(seed)
+    return np.asarray(place_points(NUM_POINTS, rng), dtype=float)
+```
+</CODE>

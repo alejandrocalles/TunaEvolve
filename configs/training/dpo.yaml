@@ -1,7 +1,7 @@
 training_config:
   _target_: shinka.train.configuration.DPOTrainingConfig
   model_id: "google/gemma-3-12b-it"
-  base_output_dir: "dpo_checkpoints"
+  base_output_dir: ${output_dir}/dpo_checkpoints
   logging_steps: 10
 
   evotune:
@@ -19,12 +19,11 @@ training_config:
     lr_scheduler: "cosine"
     warmup_ratio: 0.1
     max_length: 2048
-    max_prompt_length: 1024
 
   hardware:
     _target_: shinka.train.configuration.HardwareConfig
-    fp16: true
-    bf16: false
+    fp16: false
+    bf16: true
 
   lora:
     _target_: shinka.train.configuration.LoRAConfig
