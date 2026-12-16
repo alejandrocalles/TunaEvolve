@@ -7,7 +7,6 @@ import hydra
 from omegaconf import DictConfig, OmegaConf
 from shinka.core import TunaEvolutionRunner
 import asyncio
-from shinka.train import TunaEvolveLauncher
 from shinka.utils.cuda_env import diagnose
 
 
@@ -23,6 +22,9 @@ def main(cfg: DictConfig):
             sys.exit(f"{report.format()}\n\nTo skip this check, set TUNA_SKIP_CUDA_CHECK=1.")
         if report.warnings:
             print(report.format())
+
+    # Imported after the check: it imports PyTorch, which fails on a broken CUDA setup
+    from shinka.train import TunaEvolveLauncher
 
     print("Experiment configurations:")
     print(OmegaConf.to_yaml(cfg, resolve=True))
