@@ -22,7 +22,9 @@ For the meaning of each option, see [overview.md](./overview.md) and
 - At the start, ask once whether the user wants explanations along the way or
   a quick setup, and adjust.
 - Don't estimate how long a run will take or what it will cost: this depends
-  on the task. If it matters, ask the user what budget they have.
+  on the task. The only estimate allowed is the lower bound from timing the
+  initial program (steps 2 and 4). If it matters, ask the user what budget
+  they have.
 - The user can go back to any step; the variant file holds the state.
 
 **Output:** a new file `configs/variant/<name>.yaml` and a launch command.
@@ -52,7 +54,21 @@ Ask what they want to evolve:
 - **A built-in example:** `linear_codes`, `circle_packing`, `agent_design` or
   `novelty_generator` (see `configs/task/`). Use it as-is.
 - **Their own problem:** read [new-task.md](./new-task.md), follow it to
-  create the task, then come back here and continue with step 3.
+  create the task, then come back here.
+
+Then ask whether you may run and time one evaluation of the task's
+`initial.py`; it gives a lower bound for the run time in step 4. Warn first if
+the evaluator calls an LLM (e.g. `novelty_generator`), since that costs API
+credits. This evaluates it exactly as a run does:
+
+```bash
+dir=<scratch dir>/timing && mkdir -p "$dir/.hydra"
+uv run main.py task@_global_=<task> --cfg job --resolve > "$dir/.hydra/config.yaml"
+time uv run python shinka/eval_hydra.py --program_path <init_program_path> --results_dir "$dir/results"
+```
+
+Check that `$dir/results/correct.json` says `true`, and tell the user the time
+and the baseline `combined_score` from `metrics.json`.
 
 ## Step 3: Models
 
@@ -71,7 +87,13 @@ API models.
 - **API models (optional).** Supported names are in
   `shinka/llm/models/pricing.py`. Each one needs its key in `.env`.
 - **Embedding model.** Use `gemini-embedding-001` with a Gemini key, or
-  `text-embedding-3-small` with an OpenAI key.
+  `text-embedding-3-small` with an OpenAI key. Supported names are in
+  `shinka/llm/embedding.py`.
+- **A model that isn't listed.** If the user wants a newer API or embedding
+  model, offer to add it: an entry with its prices in the provider's dict in
+  `pricing.py`, or in the provider's list and cost dict in `embedding.py`.
+  Take the prices from the provider's pricing page. `local-` models need no
+  entry.
 - `evo_config.async_llm_client_config` has two lists with **one entry per
   model in `llm_models`**:
   - `max_parallel_queries`: how many queries can run at once;
@@ -90,6 +112,15 @@ Ask how big a run they want. Use the user's own numbers if they have them.
 
 Also ask how many evaluations can run at the same time (`max_parallel_jobs`);
 this depends on how much CPU or GPU each evaluation of their task needs.
+
+If you timed the initial program in step 2, give a lower bound for the time
+spent evaluating:
+
+`num_generations × ceil(num_branches_per_generation / max_parallel_jobs) × time of one evaluation`
+
+Say clearly that it is a lower bound: it leaves out LLM queries, vLLM
+start-ups and training, and evolved programs can be slower than the initial
+one.
 
 ## Step 5: Training
 
