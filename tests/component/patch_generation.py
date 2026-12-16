@@ -119,9 +119,14 @@ def check_requirements(model_names: List[str]) -> None:
         skip(f"missing environment variable(s): {', '.join(missing)}")
     if any(name.startswith("local-") for name in model_names):
         import torch
+        from shinka.utils.cuda_env import diagnose
 
-        if not torch.cuda.is_available():
-            skip("a local model requires a GPU")
+        cuda = diagnose()
+        if not cuda.gpus:
+            skip("a local model requires a GPU" + (f"\n{cuda.format()}" if cuda.errors else ""))
+        if cuda.errors or not torch.cuda.is_available():
+            logger.error(f"FAILED: a GPU was found, but it can't be used\n{cuda.format()}")
+            sys.exit(EXIT_FAILED)
     # ProgramDatabase always creates an OpenAI embedding client, which fails
     # without an API key, even when no embedding model is used (as here)
     os.environ.setdefault("OPENAI_API_KEY", "placeholder-not-used")

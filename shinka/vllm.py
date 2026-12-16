@@ -13,6 +13,18 @@ import psutil
 
 logger = logging.getLogger(__name__)
 
+# Messages in vLLM's logs that point at the CUDA environment rather than at the model or config
+CUDA_ERROR_SIGNATURES = (
+    "driver version is insufficient",
+    "NVIDIA driver on your system is too old",
+    "unsupported toolchain",
+    "no kernel image is available",
+    "CUDA_ERROR_UNSUPPORTED_PTX_VERSION",
+    "Found no NVIDIA driver",
+    "Driver/library version mismatch",
+    "libcudart.so",
+)
+
 @dataclasses.dataclass
 class VLLMConfig:
     gpu_memory_utilization: float = 0.9
@@ -116,8 +128,7 @@ class VLLMServer:
         if not self._wait_for_server_to_start(timeout=timeout):
             logger.error("Timeout waiting for vLLM server to start, exiting...")
             self.stop(timeout=30)
-            logs = f" (see the logs in {self.config.log_dir})" if self.config.log_dir is not None else ""
-            raise TimeoutError(f"vLLM server failed to start in {timeout}s{logs}")
+            raise TimeoutError(f"vLLM server failed to start in {timeout}s{self._failure_details()}")
         
         logger.info(f"vLLM server started successfully at {self.address}")
 
@@ -170,12 +181,29 @@ class VLLMServer:
             return_code = self.process.poll() if self.process is not None else None
             if return_code is not None:
                 self.stop(timeout=30)
-                logs = f" (see the logs in {self.config.log_dir})" if self.config.log_dir is not None else ""
-                raise RuntimeError(f"vLLM server exited with code {return_code} before it was ready{logs}")
+                raise RuntimeError(
+                    f"vLLM server exited with code {return_code} before it was ready{self._failure_details()}"
+                )
             if self._query_port_status() == VLLMServer.PortStatus.IN_USE_BY_THIS_VLLM_PROCESS:
                 return True
             time.sleep(1)
         return False
+
+    def _failure_details(self) -> str:
+        """Where the logs are and, if they show a CUDA problem, a hint on how to fix it."""
+        if self.config.log_dir is None:
+            return ""
+        details = f" (see the logs in {self.config.log_dir})"
+        try:
+            errors = (self.config.log_dir / "vllm.err").read_text(errors="replace")
+        except OSError:
+            return details
+        if any(signature in errors for signature in CUDA_ERROR_SIGNATURES):
+            details += (
+                ". The logs show a CUDA error: run `uv run tuna_doctor` to check the NVIDIA driver and GPUs, "
+                "and see docs/tuna-evolve/troubleshooting.md"
+            )
+        return details
 
     @property
     def address(self) -> str:
