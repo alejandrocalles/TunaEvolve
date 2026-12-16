@@ -19,6 +19,13 @@ TROUBLESHOOTING = "docs/tuna-evolve/troubleshooting.md"
 # Every CUDA 12.x build runs on a driver >= 525.60.13 (CUDA 12.0) thanks to
 # CUDA minor version compatibility.
 MIN_DRIVER_CUDA = (12, 0)
+# CUDA version that the vLLM wheels on PyPI are compiled with, per vLLM minor
+# version. PyTorch reports its own (torch.version.cuda), but vLLM doesn't, and
+# its kernels can need a newer driver than PyTorch's. Add an entry when
+# upgrading vLLM; versions not listed here are not checked.
+VLLM_CUDA_BUILDS = {
+    (0, 13): (12, 9),
+}
 # Oldest GPU architecture supported by vLLM and by the PyTorch CUDA 12.8 build.
 MIN_COMPUTE_CAPABILITY = (7, 0)
 # CUDA libraries that the pip packages bring themselves. A copy of them on
@@ -42,6 +49,7 @@ class CudaReport:
     torch_version: Optional[str] = None
     torch_cuda: Optional[str] = None
     vllm_version: Optional[str] = None
+    vllm_cuda: Optional[Tuple[int, int]] = None
     cuda_visible_devices: Optional[str] = None
     foreign_libraries: List[str] = dataclasses.field(default_factory=list)
     errors: List[str] = dataclasses.field(default_factory=list)
@@ -58,7 +66,8 @@ class CudaReport:
             "CUDA environment",
             f"  NVIDIA driver:         {driver}",
             f"  PyTorch:               {show(self.torch_version)} (built for CUDA {show(self.torch_cuda)})",
-            f"  vLLM:                  {show(self.vllm_version)}",
+            f"  vLLM:                  {show(self.vllm_version)} (built for CUDA "
+            f"{'unknown' if self.vllm_cuda is None else '.'.join(map(str, self.vllm_cuda))})",
             f"  CUDA_VISIBLE_DEVICES:  {'not set' if self.cuda_visible_devices is None else repr(self.cuda_visible_devices)}",
             f"  GPUs:                  {len(self.gpus)}",
         ]
@@ -128,10 +137,14 @@ def _query_packages(report: CudaReport) -> None:
 
         report.torch_version = torch.__version__
         report.torch_cuda = torch.version.cuda
-    except ImportError:
-        report.errors.append("PyTorch is not installed; run `uv sync`")
+    except (ImportError, OSError) as error:
+        report.errors.append(
+            f"PyTorch can't be imported ({error}). If it's missing, run `uv sync`; if the error mentions a "
+            f"CUDA library (libcudart, libcublas, libcudnn, libnccl, undefined symbol), check LD_LIBRARY_PATH"
+        )
     try:
         report.vllm_version = importlib.metadata.version("vllm")
+        report.vllm_cuda = VLLM_CUDA_BUILDS.get(_parse_version(report.vllm_version))
     except importlib.metadata.PackageNotFoundError:
         report.errors.append("vLLM is not installed; run `uv sync`")
 
@@ -157,12 +170,22 @@ def _check(report: CudaReport) -> None:
                 f"but TunaEvolve needs a driver that supports CUDA 12 (version 525.60.13 or newer); "
                 f"update the NVIDIA driver"
             )
-        elif report.torch_cuda is not None and report.driver_cuda < _parse_version(report.torch_cuda):
-            report.warnings.append(
-                f"the NVIDIA driver {report.driver_version} supports CUDA up to {driver_cuda}, but PyTorch was "
-                f"built for CUDA {report.torch_cuda}. This usually works (CUDA minor version compatibility), but "
-                f"kernels compiled at runtime from PTX can fail; if you see CUDA errors, update the NVIDIA driver"
-            )
+        else:
+            builds = []
+            if report.torch_cuda is not None:
+                builds.append(("PyTorch", _parse_version(report.torch_cuda)))
+            if report.vllm_cuda is not None:
+                builds.append(("vLLM", report.vllm_cuda))
+            newer = [
+                f"{name} was built for CUDA {'.'.join(map(str, cuda))}"
+                for name, cuda in builds if report.driver_cuda < cuda
+            ]
+            if newer:
+                report.warnings.append(
+                    f"the NVIDIA driver {report.driver_version} supports CUDA up to {driver_cuda}, but "
+                    f"{' and '.join(newer)}. This usually works (CUDA minor version compatibility), but kernels "
+                    f"compiled at runtime from PTX can fail; if you see CUDA errors, update the NVIDIA driver"
+                )
 
     if report.driver_version is not None and not report.gpus:
         report.errors.append("the NVIDIA driver is installed, but it doesn't see any GPU")

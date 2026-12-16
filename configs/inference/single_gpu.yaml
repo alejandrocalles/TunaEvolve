@@ -6,4 +6,4 @@ vllm_config:
   trust_remote_code: false
   dtype: auto
   max_model_len: 8K
-  log_dir: vllm_logs
+  log_dir: ${output_dir}/vllm_logs
