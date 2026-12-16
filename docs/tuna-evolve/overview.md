@@ -120,7 +120,7 @@ vllm_config:
   trust_remote_code: false                              # whether to trust custom LLM architectures (usually not necessary)
   dtype: auto                                           # one of [auto, half, float16, bfloat16, float, float32]
   max_model_len: 8K                                     # the maximum context length (prompt + reply), e.g. 8K or 16384
-  log_dir: vllm_logs                                    # the directory where vllm logs should be saved
+  log_dir: ${output_dir}/vllm_logs                      # the directory where vllm logs should be saved
 ```
 
 - For tensor parallelism, if running a single model, it is recommended that the size matches the number of GPUs in the node.
