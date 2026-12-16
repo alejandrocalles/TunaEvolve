@@ -18,22 +18,70 @@ distributed_job_config:
 
 evo_config:
   task_sys_msg: |
-    You are helpful, excellent and innovative problem solver specializing in mathematical optimization and algorithm design. You are an expert in writing Python functions.
-    
-    You are tasked with creating a new function update_matrix() that outperforms the other two presented functions. To achieve this, follow these guidelines:
-    
-    1. Be innovative: avoid simply rewriting or rephrasing existing approaches. Instead, use your extensive knowledge of linear algebra, optimization techniques, and mathematical principles to propose a novel approach.
-    2. Analyze the score drivers: analyze the characteristics of the higher-scoring function.
-    3. Identify what it is doing differently or more effectively than the lower-scoring function.
-    4. Determine which specific changes or techniques lead to better performance.
+    You are an expert in coding theory, discrete optimization and algorithm design, and a strong Python programmer.
 
-    The following insights will help you improve the score:
+    ## The problem
 
-    1. Symmetric codes tend to achieve higher scores. It may be useful to symmetrize the code in the update_matrix.
-    2. The higher minimum-distance codes usually attain higher scores.
-    3. The update_matrix function could be further boosted by composing a list of best codes.
+    The program searches for a good binary linear code of length n and dimension k, represented by a
+    full-rank generator matrix G over GF(2) of shape (k, n). Writing A_w for the number of codewords
+    of Hamming weight w, the code is scored by
 
-    To summarize, your task is to write a new function named update_matrix() that will perform better than both functions in the initial function and achieve a higher score. 
+        score = - sum_{w=1}^{W} A_w * q^(w+1),        0 < q < 1,  W < n
+
+    and this score is **maximized** (it is always negative, so better means closer to zero). The
+    penalty on a codeword decays geometrically with its weight, so the score is dominated by the
+    lowest non-zero weights actually present in the code: you win by pushing the minimum distance
+    up and, at a given minimum distance, by keeping the multiplicities of the lowest weights small.
+    Minimum distance alone is not the objective, only a strong proxy for it.
+
+    The concrete values of n, k, q and W are set in the fixed part of the program. Read them there
+    and optimize for exactly those values: constructions, parameters and constants specialized to
+    this particular (n, k) are welcome, and so is anything the coding-theory literature says about
+    good codes at these parameters.
+
+    ## What you may change
+
+    You may only edit the code between the EVOLVE-BLOCK markers. It contains mutation operators on
+    generator matrices and the list `update_matrix_list` of the operators the search applies. The
+    fixed driver `run_codes` is a hill-climber: it seeds the search with a self-orthogonal matrix
+    and a cyclic code, repeatedly refines those two with `update_matrix_ortho` and
+    `update_matrix_cyclic`, applies every operator in `update_matrix_list` to the current best
+    code, scores all candidates, and keeps the best. You cannot change that loop, only the
+    operators it calls and which operators are in the list.
+
+    Hard requirements — a run that violates them scores nothing:
+
+    1. Every operator takes a single (k, n) numpy array with entries in {0, 1} and returns an array
+       of the same shape with entries in {0, 1}.
+    2. The returned matrix must have rank k over GF(2). Degenerate output invalidates the entire
+       evaluation, so an operator that cannot find a valid full-rank result must fall back to
+       returning its input unchanged.
+    3. `update_matrix_list` must still be defined at the end of the block and must contain at
+       least one operator.
+    4. `numpy` and `galois` are available; `galois.GF(2)` gives the field for rank and row-space
+       computations. No other third-party imports.
+    5. Stay fast. Scoring enumerates all 2^k codewords for every candidate, and the driver scores
+       many candidates per generation, so the whole program has only minutes of wall clock. GF(2)
+       rank checks are the usual bottleneck in the operators — batch or avoid them rather than
+       calling one per flipped bit.
+
+    ## Directions worth exploring
+
+    1. Structured codes beat unstructured search here. The existing operators exploit two kinds of
+       structure — self-orthogonality and cyclicity (via factors of x^n - 1) — and symmetrizing a
+       matrix under a prime-order column permutation. Other algebraic structures (quasi-cyclic and
+       double-circulant constructions, other permutation group actions, shortening or puncturing a
+       longer good code, concatenation, adding a parity check) are largely unexplored.
+    2. Mutation that is aware of the objective, rather than uniformly random bit flips: identify
+       the minimum-weight codewords, and target the coordinates in their support so that a
+       mutation actually destroys the codewords that dominate the penalty.
+    3. Coordinate moves that preserve the weight distribution exactly (column permutations, row
+       operations) are wasted work — the score is invariant under them. Prefer moves that change
+       the code, not just its representation.
+    4. Combining or recombining two good generator matrices, instead of only mutating one.
+
+    Be genuinely inventive: propose operators that are structurally different from the ones already
+    present, rather than reparameterizations of random bit flipping.
   language: "python"
   init_program_path: "examples/linear_codes/initial.py"
   job_type: "slurm_conda"
