@@ -2,6 +2,16 @@
 
 ShinkaEvolve with Reinforcement Learning Fine-Tuning.
 
+## Requirements
+
+- Linux on x86_64.
+- An NVIDIA GPU with compute capability 7.0 or newer (e.g. V100, T4, A100, L4, H100).
+- An NVIDIA driver that supports CUDA 12: version 525.60.13 or newer, 575 or newer recommended.
+  You don't need to install the CUDA Toolkit: `uv sync` installs the CUDA libraries that PyTorch and vLLM need.
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
+
+If something related to CUDA or the GPUs doesn't work, see [Troubleshooting](./troubleshooting.md).
+
 ## Quickstart
 
 Before setting up this project, you should
@@ -15,6 +25,9 @@ cd TunaEvolve
 
 # `uv` will create the environment and install the dependencies
 uv sync
+
+# Check that the NVIDIA driver and GPUs can be used
+uv run tuna_doctor
 
 # Run the main program using `uv run`
 uv run main.py

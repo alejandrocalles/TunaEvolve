@@ -188,9 +188,14 @@ def main() -> None:
     (output_dir / "args.json").write_text(json.dumps(vars(args), indent=2, default=str))
 
     import torch
+    from shinka.utils.cuda_env import diagnose
 
-    if not torch.cuda.is_available():
-        skip("requires a GPU")
+    cuda = diagnose()
+    if not cuda.gpus:
+        skip("requires a GPU" + (f"\n{cuda.format()}" if cuda.errors else ""))
+    if cuda.errors or not torch.cuda.is_available():
+        logger.error(f"FAILED: a GPU was found, but it can't be used\n{cuda.format()}")
+        sys.exit(EXIT_FAILED)
 
     from shinka.train.configuration import DPOHyperparameters, HardwareConfig, LoRAConfig
     from shinka.train.dataset import build_dpo_dataset

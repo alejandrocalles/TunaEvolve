@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import os
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 import hydra
@@ -6,6 +8,7 @@ from omegaconf import DictConfig, OmegaConf
 from shinka.core import TunaEvolutionRunner
 import asyncio
 from shinka.train import TunaEvolveLauncher
+from shinka.utils.cuda_env import diagnose
 
 
 @hydra.main(config_path="./configs", config_name="tuna_config", version_base=None)
@@ -13,6 +16,13 @@ def main(cfg: DictConfig):
     env_path = Path.cwd() / ".env"
     if env_path.exists():
         load_dotenv(dotenv_path=env_path)
+
+    if os.environ.get("TUNA_SKIP_CUDA_CHECK") != "1":
+        report = diagnose()
+        if report.errors:
+            sys.exit(f"{report.format()}\n\nTo skip this check, set TUNA_SKIP_CUDA_CHECK=1.")
+        if report.warnings:
+            print(report.format())
 
     print("Experiment configurations:")
     print(OmegaConf.to_yaml(cfg, resolve=True))

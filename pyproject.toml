@@ -54,7 +54,11 @@ dependencies = [
     "peft>=0.18.1",
     "trl>=0.29.1",
     "transformers>=4.57.6",
+    "nvidia-ml-py",
 ]
+
+[project.scripts]
+tuna_doctor = "shinka.utils.cuda_env:main"
 
 [tool.setuptools]
 script-files = ["shinka/shinka_launch", "shinka/shinka_visualize"]
