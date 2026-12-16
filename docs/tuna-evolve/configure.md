@@ -36,9 +36,12 @@ Never edit the shared files in `configs/database/`, `configs/evolution/`,
 
 Run these yourself and summarize the result in plain language:
 
-- `nvidia-smi --query-gpu=name,memory.total --format=csv`: number of GPUs,
-  memory per GPU, and architecture (bf16 needs Ampere or newer).
 - `uv sync`: the environment installs.
+- `uv run tuna_doctor`: the NVIDIA driver, and each GPU with its memory and
+  compute capability (bf16 needs 8.0 or newer). If it reports an error (exit
+  code 1), stop: `main.py` runs the same checks and won't start. Help the user
+  fix it with [troubleshooting.md](./troubleshooting.md) before going on, and
+  pass on any warning.
 - `.env` at the repository root: which keys are set (`GEMINI_API_KEY`,
   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `HF_TOKEN`, ...).
   Check names only; never print the values.
@@ -135,8 +138,9 @@ Ask only:
   (`q/k/v/o_proj`) suit Llama-, Gemma- and Qwen-style models; check the
   model's architecture otherwise.
 
-Set the precision yourself: `bf16: true, fp16: false` on Ampere or newer,
-otherwise the reverse. Never enable both. Leave the DPO `hyperparameters` at
+Set the precision yourself: `bf16: true, fp16: false` on GPUs with compute
+capability 8.0 or newer (Ampere: A100, RTX 30xx and newer), otherwise the
+reverse. Never enable both. Leave the DPO `hyperparameters` at
 their defaults unless the user asks.
 
 If training may not fit in GPU memory (e.g. a 12B model on a 48 GB GPU), set
@@ -218,7 +222,7 @@ uv run main.py variant@_global_=<name>
 Note that the default groups must be overridden with their `@_global_` package
 on the command line (`variant@_global_=...`, `inference@_global_=...`); plain
 `variant=...` fails. Results go to `results/<exp_name>/<timestamp>_<name>/`; vLLM logs go
-to `vllm_config.log_dir`. Progress can be watched with
+to `vllm_logs/` inside it. Progress can be watched with
 `uv run shinka_visualize` (see [../webui.md](../webui.md)).
 
 ## Common errors
@@ -226,7 +230,8 @@ to `vllm_config.log_dir`. Progress can be watched with
 | Symptom | Likely cause |
 |---|---|
 | `The trained model id was ... but it was not found` | `model_id` doesn't match the `local-` entry in `llm_models`. |
-| vLLM times out or exits early | Not enough GPU memory: lower `max_model_len`, use a smaller model, or check `vllm_logs/vllm.err`. |
+| vLLM times out or exits early | Not enough GPU memory: lower `max_model_len`, use a smaller model, or check `vllm_logs/vllm.err` in the run's directory. If the message says the logs show a CUDA error, see [troubleshooting.md](./troubleshooting.md). |
+| `main.py` stops before printing the configuration, with a "CUDA environment" report | A driver or GPU problem found at startup: see the report and [troubleshooting.md](./troubleshooting.md). |
 | CUDA out of memory during training | Enable LoRA, lower `batch_size` (raise `gradient_accumulation_steps`), or lower `max_length`. |
 | `Resuming training is not supported` | `base_output_dir` already has checkpoints; use a new run name. |
 | `KeyError: 'GEMINI_API_KEY'` (or similar) | Key missing from `.env`. |
