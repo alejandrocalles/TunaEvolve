@@ -1,4 +1,5 @@
 import time
+import os
 import sys
 import logging
 import subprocess
@@ -24,6 +25,18 @@ CUDA_ERROR_SIGNATURES = (
     "Driver/library version mismatch",
     "libcudart.so",
 )
+# Messages in vLLM's logs from a kernel compiled at runtime without a CUDA toolkit
+NVCC_ERROR_SIGNATURES = (
+    "Could not find nvcc",
+)
+
+# Environment of the vLLM server, unless already set.
+VLLM_ENV_DEFAULTS = {
+    # vLLM 0.32 samples with FlashInfer by default,
+    # whose kernel is compiled at startup with nvcc: it
+    # fails without a CUDA toolkit
+    "VLLM_USE_FLASHINFER_SAMPLER": "0",
+}
 
 @dataclasses.dataclass
 class VLLMConfig:
@@ -112,7 +125,9 @@ class VLLMServer:
             self._stdout_file = open(self.config.log_dir / "vllm.out", "w", buffering=1)
             self._stderr_file = open(self.config.log_dir / "vllm.err", "w", buffering=1)
 
-        logger.info(f"Starting vLLM server: '{' '.join(command)}'")
+        env_defaults = {name: value for name, value in VLLM_ENV_DEFAULTS.items() if name not in os.environ}
+        env_prefix = "".join(f"{name}={value} " for name, value in env_defaults.items())
+        logger.info(f"Starting vLLM server: '{env_prefix}{' '.join(command)}'")
 
         atexit.register(self.stop)
         self.process = subprocess.Popen(
@@ -120,6 +135,7 @@ class VLLMServer:
             stdout=self._stdout_file or subprocess.DEVNULL,
             stderr=self._stderr_file or subprocess.DEVNULL,
             text=True,
+            env={**os.environ, **env_defaults},
         )
 
         logger.info(f"Waiting for vLLM server to start at {self.address}...")
@@ -189,7 +205,7 @@ class VLLMServer:
         return False
 
     def _failure_details(self) -> str:
-        """Where the logs are and, if they show a CUDA problem, a hint on how to fix it."""
+        """Where the logs are and, if they show a CUDA or nvcc problem, a hint on how to fix it."""
         if self.config.log_dir is None:
             return ""
         details = f" (see the logs in {self.config.log_dir})"
@@ -201,6 +217,11 @@ class VLLMServer:
             details += (
                 ". The logs show a CUDA error: run `uv run tuna_doctor` to check the NVIDIA driver and GPUs, "
                 "and see docs/tuna-evolve/troubleshooting.md"
+            )
+        elif any(signature in errors for signature in NVCC_ERROR_SIGNATURES):
+            details += (
+                ". The logs show that vLLM tried to compile a kernel with nvcc, which needs a CUDA toolkit: "
+                "see docs/tuna-evolve/troubleshooting.md"
             )
         return details
 
