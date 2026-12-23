@@ -46,6 +46,8 @@ Run these yourself and summarize the result in plain language:
   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `HF_TOKEN`, ...).
   Check names only; never print the values.
 - Port 8000 is free (vLLM serves the local model there).
+- Whether a CUDA compiler is available: `command -v nvcc`, or `$CUDA_HOME/bin/nvcc`.
+  It's optional (see step 6); don't suggest installing one.
 
 Example summary: "You have 1 GPU with 24 GB and a Gemini key, but no
 Hugging Face token yet."
@@ -162,6 +164,19 @@ Set these from step 1 rather than asking:
   context length, and longer contexts use more GPU memory. If vLLM fails to
   start with a KV cache memory error, lower it.
 - `gpu_memory_utilization`: keep `0.9` unless something else uses the GPU.
+- **FlashInfer sampling (optional).** TunaEvolve starts vLLM with
+  `VLLM_USE_FLASHINFER_SAMPLER=0`, because FlashInfer's sampling kernel is
+  compiled with `nvcc` at startup and the run fails without it. If step 1
+  found `nvcc` (CUDA 12.9 or newer within CUDA 12) and the GPUs have compute
+  capability 8.0 or newer, offer to turn it on by adding
+  `VLLM_USE_FLASHINFER_SAMPLER=1` to `.env` at the repository root (it's read
+  at launch, like the API keys; a value set in the shell takes precedence).
+  Mention that it makes sampling somewhat faster, that the first vLLM start-up
+  takes a few extra minutes while the kernel compiles (it's cached afterwards),
+  and that it applies to every run from this checkout: if it's shared between
+  machines, all of them need `nvcc`. It isn't a setting in the variant file.
+  Don't make the user load a CUDA module to get `nvcc`: that also
+  changes `LD_LIBRARY_PATH` (see [troubleshooting.md](./troubleshooting.md)).
 
 ## Step 7: Write, check and launch
 
@@ -230,6 +245,7 @@ to `vllm_logs/` inside it. Progress can be watched with
 | Symptom | Likely cause |
 |---|---|
 | `The trained model id was ... but it was not found` | `model_id` doesn't match the `local-` entry in `llm_models`. |
+| `Could not find nvcc` in `vllm_logs/vllm.err` | `VLLM_USE_FLASHINFER_SAMPLER=1` is set (in `.env` or the shell) on a machine without a CUDA compiler: remove it. See [troubleshooting.md](./troubleshooting.md). |
 | vLLM times out or exits early | Not enough GPU memory: lower `max_model_len`, use a smaller model, or check `vllm_logs/vllm.err` in the run's directory. If the message says the logs show a CUDA error, see [troubleshooting.md](./troubleshooting.md). |
 | `main.py` stops before printing the configuration, with a "CUDA environment" report | A driver or GPU problem found at startup: see the report and [troubleshooting.md](./troubleshooting.md). |
 | CUDA out of memory during training | Enable LoRA, lower `batch_size` (raise `gradient_accumulation_steps`), or lower `max_length`. |

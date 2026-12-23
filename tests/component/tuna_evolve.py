@@ -6,7 +6,7 @@ then checks that every period was completed, saved and served.
 
 Requirements:
     - GPU(s) for vLLM and training
-    - access to the model weights (`huggingface-cli login` for gated models)
+    - access to the model weights (`hf auth login` for gated models)
 
 Usage:
     uv run tests/component/tuna_evolve.py --model google/gemma-3-4b-it
@@ -163,7 +163,7 @@ def check_model_exists(model: str) -> None:
     except OSError as error:
         raise ValueError(
             f"--model {model} must be a Hugging Face model id or a local folder of weights, "
-            f"since the model is served with vLLM and trained (gated models need `huggingface-cli login`)"
+            f"since the model is served with vLLM and trained (gated models need `hf auth login`)"
         ) from error
 
 

@@ -8,7 +8,7 @@ diagnosed from the test output alone; they are also kept in `vllm_logs/`.
 
 Requirements:
     - a GPU with enough memory for the model
-    - access to the model weights (`huggingface-cli login` for gated models)
+    - access to the model weights (`hf auth login` for gated models)
     - port 8000 free (the client of `local-` models expects the server there)
 
 Usage:

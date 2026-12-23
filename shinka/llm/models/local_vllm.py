@@ -14,10 +14,11 @@ def parse_vllm_response(response, model: str, kwargs: dict) -> Tuple[str, Option
     """Returns the text content of a vLLM response and, if vLLM reports the
     response as incomplete, the reason why (see `parse_response`).
 
-    vLLM (0.13) only reports `status="incomplete"` for gpt-oss models: for other
-    models the status is always "completed". When a response reaches the
-    `max_output_tokens` limit, this is logged as a warning, since the output
-    may have been cut off.
+    vLLM reports `status="incomplete"` (reason "max_output_tokens") when the
+    generation stops at the output token limit; it says that a status other
+    than "completed" is accurate, but "completed" is a catch-all. So a
+    "completed" response that reaches the `max_output_tokens` limit is also
+    logged as a warning, since the output may have been cut off.
     """
     content, incomplete_reason = parse_response(response, model, kwargs)
     max_output_tokens = kwargs.get("max_output_tokens")

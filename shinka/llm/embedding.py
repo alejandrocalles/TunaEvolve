@@ -1,6 +1,7 @@
 import os
 import openai
-import google.generativeai as genai
+from google import genai
+from google.genai import types as genai_types
 import pandas as pd
 from typing import Union, List, Optional, Tuple
 import numpy as np
@@ -45,7 +46,7 @@ GEMINI_EMBEDDING_COSTS = {
     "gemini-embedding-2": 0.20 / M,
 }
 
-def get_client_model(model_name: str) -> tuple[Union[openai.OpenAI, str], str]:
+def get_client_model(model_name: str) -> tuple[Union[openai.OpenAI, genai.Client], str]:
     if model_name in OPENAI_EMBEDDING_MODELS:
         client = openai.OpenAI()
         model_to_use = model_name
@@ -62,8 +63,7 @@ def get_client_model(model_name: str) -> tuple[Union[openai.OpenAI, str], str]:
         api_key = os.getenv("GEMINI_API_KEY")
         if not api_key:
             raise ValueError("GEMINI_API_KEY environment variable not set for Gemini models")
-        genai.configure(api_key=api_key)
-        client = "gemini"  # Use string identifier for Gemini
+        client = genai.Client(api_key=api_key)
         model_to_use = model_name
     else:
         raise ValueError(f"Invalid embedding model: {model_name}")
@@ -111,13 +111,18 @@ class EmbeddingClient:
                 total_tokens = 0
                 
                 for text in code:
-                    result = genai.embed_content(
-                        model=f"models/{self.model}",
-                        content=text,
-                        task_type="retrieval_document"
+                    result = self.client.models.embed_content(
+                        model=self.model,
+                        contents=text,
+                        config=genai_types.EmbedContentConfig(task_type="RETRIEVAL_DOCUMENT"),
                     )
-                    embeddings.append(result['embedding'])
-                    total_tokens += len(text.split())
+                    embeddings.append(result.embeddings[0].values)
+                    usage = result.usage_metadata
+                    if usage is not None and usage.prompt_token_count:
+                        total_tokens += usage.prompt_token_count
+                    else:
+                        # not every model reports usage: estimate it
+                        total_tokens += len(text.split())
                 
                 cost = total_tokens * GEMINI_EMBEDDING_COSTS.get(self.model, 0.0)
                 

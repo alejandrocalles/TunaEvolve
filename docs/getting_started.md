@@ -30,7 +30,7 @@ The framework is particularly well-suited for optimization problems, algorithm d
 
 ### Prerequisites
 
-- Python 3.10+ (Python 3.11 recommended)
+- Python 3.11 or 3.12
 - Git
 - Either uv (recommended) or conda/pip for environment management
 
@@ -82,7 +82,9 @@ conda activate shinka
 ```bash
 git clone <shinka-repository-url>
 cd ShinkaEvolve
-pip install -e .
+pip install -e . \
+    --extra-index-url https://download.pytorch.org/whl/cu129 \
+    --extra-index-url https://wheels.vllm.ai/0.32.0/cu129
 ```
 
 ### Step 3: Set Up Credentials

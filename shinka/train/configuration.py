@@ -74,6 +74,10 @@ class DPOHyperparameters:
     warmup_ratio: float = 0.1
     max_length: int = 1024
 
+    def __post_init__(self):
+        if not 0 <= self.warmup_ratio < 1:
+            raise ValueError(f"warmup_ratio must be in [0, 1), got {self.warmup_ratio}")
+
 @dataclasses.dataclass
 class DPOTrainingConfig:
     model_id: str

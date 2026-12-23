@@ -5,8 +5,9 @@
 ### What TunaEvolve needs
 
 `uv sync` installs PyTorch and vLLM with their own copy of the CUDA libraries
-(PyTorch 2.9 is built for CUDA 12.8, vLLM 0.13 for CUDA 12.9). You don't need to
-install the CUDA Toolkit, and the version of a CUDA Toolkit installed on the
+(PyTorch 2.13 and vLLM 0.32, both built for CUDA 12.9, from the CUDA 12.9
+package indexes set in `pyproject.toml`). You don't need to install the CUDA Toolkit,
+and the version of a CUDA Toolkit installed on the
 machine (`nvcc --version`, `module load cuda/...`) doesn't matter. What matters
 is the **NVIDIA driver**:
 
@@ -17,7 +18,7 @@ is the **NVIDIA driver**:
 | older than 525.60.13 | CUDA 11.x or older | No, update the driver |
 
 You also need a Linux x86_64 machine with an NVIDIA GPU of compute capability
-7.0 or newer (Volta or newer, e.g. V100, T4, A100, L4, H100).
+7.5 or newer (Turing or newer, e.g. T4, RTX 2080, A100, L4, H100).
 
 ### Check your setup
 
@@ -43,11 +44,18 @@ newest CUDA version the **driver** supports, not an installed toolkit.
 |---|---|---|
 | `The NVIDIA driver on your system is too old`, `CUDA driver version is insufficient for CUDA runtime version` | The driver doesn't support CUDA 12 | Update the NVIDIA driver (see the table above) |
 | `PTX was compiled with an unsupported toolchain`, `CUDA_ERROR_UNSUPPORTED_PTX_VERSION` | The driver supports an older CUDA 12 than PyTorch/vLLM were built for, and a kernel is compiled at runtime | Update the NVIDIA driver to 575 or newer |
-| `no kernel image is available for execution on the device` | The GPU is too old (compute capability below 7.0) | Use a newer GPU |
+| `no kernel image is available for execution on the device` | The GPU is too old (compute capability below 7.5) | Use a newer GPU |
+| `uv run tuna_doctor` says that PyTorch or vLLM `was built for CUDA 13.0` | They were installed from PyPI (e.g. with `pip install`), whose builds are for CUDA 13.0, instead of the CUDA 12.9 builds the project uses | Run `uv sync`, which reinstalls the versions in `uv.lock` |
 | `Failed to initialize NVML: Driver/library version mismatch` | The driver was updated, but the old one is still loaded | Reboot the machine |
 | `torch.cuda.is_available()` is `False`, or a component test says `a GPU was found, but it can't be used` | Any of the above, or `CUDA_VISIBLE_DEVICES` hides the GPUs | Run `uv run tuna_doctor` |
 | `vLLM server exited with code ... before it was ready` / `failed to start in ...s` | Many possible causes; the message says when the logs show a CUDA error | Read `vllm_logs/vllm.err` in the run's output directory, then run `uv run tuna_doctor` |
 | Errors mentioning `libcudart.so`, `libcublas.so`, `libnccl.so` or undefined symbols | CUDA libraries from `LD_LIBRARY_PATH` (e.g. from `module load cuda`) are loaded instead of the ones installed by `uv sync` | Don't load a CUDA module, or remove CUDA directories from `LD_LIBRARY_PATH`, before `uv run` |
+| `Could not find nvcc and default cuda_home='/usr/local/cuda' doesn't exist` in `vllm.err` | vLLM tried to compile a FlashInfer kernel at startup, which needs the CUDA compiler (`nvcc`); `uv sync` installs the CUDA libraries but not the compiler. TunaEvolve turns off FlashInfer sampling (`VLLM_USE_FLASHINFER_SAMPLER=0`), which vLLM 0.32 otherwise compiles without checking for `nvcc`, so another feature needs it | The traceback names the feature: turn it off with its `VLLM_*` setting, or install the CUDA 12.9 toolkit and `ninja` and set `CUDA_HOME`. With a toolkit, you can turn FlashInfer sampling back on by adding `VLLM_USE_FLASHINFER_SAMPLER=1` to `.env` |
+
+Without a CUDA toolkit, `vllm.err` starts with the warning `FlashInfer kernels are
+disabled: flashinfer-cubin is not installed and nvcc ... is missing`. That's
+expected: vLLM uses its other kernels instead. `vllm download-kernels`, which
+the warning suggests, installs packages that the next `uv sync` removes.
 
 ### Updating the driver
 
@@ -67,11 +75,15 @@ How to update the driver depends on the machine:
 
 TunaEvolve doesn't offer a separate installation for each CUDA version:
 
-- **There is no older build to offer.** vLLM 0.13, the oldest version TunaEvolve
-  supports, is only published for
-  [CUDA 12.9 and 13.0](https://wheels.vllm.ai/0.13.0/). Supporting an older
-  CUDA build would mean using an older vLLM, along with versions of PyTorch, TRL
-  and Transformers that work with it.
+- **There is no older build to offer.** vLLM 0.32, the version TunaEvolve
+  uses, is only published for
+  [CUDA 12.9 and 13.0](https://wheels.vllm.ai/0.32.0/). TunaEvolve uses the CUDA
+  12.9 build, which works with more drivers. Supporting an older CUDA build
+  would mean using an older vLLM, along with versions of PyTorch, TRL and
+  Transformers that work with it.
+- **vLLM 0.32 is the last version built for CUDA 12.9.** Newer versions, and the
+  builds of PyTorch and vLLM on PyPI, are for CUDA 13, which needs a driver 580
+  or newer.
 - **Most machines shouldn't need one.** NVIDIA's minor version compatibility
   covers drivers from 525.60.13 onwards, including those made for CUDA 12.4. The
   exception is kernels compiled at runtime from PTX, which need a newer driver.
