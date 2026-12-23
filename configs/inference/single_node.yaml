@@ -1,9 +1,13 @@
 vllm_config:
   _target_: shinka.vllm.VLLMConfig
+  host: 127.0.0.1
+  port: 8000
   gpu_memory_utilization: 0.9
   tensor_parallel_size: 8
   pipeline_parallel_size: 1
   trust_remote_code: false
   dtype: auto
   max_model_len: 8K
+  extra_args: {}
+  env: {}
   log_dir: ${output_dir}/vllm_logs

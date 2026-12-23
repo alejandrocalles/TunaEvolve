@@ -335,6 +335,7 @@ def serve_and_query(args: argparse.Namespace, model_dir: Path, programs: List, o
     """Serves the trained model like the launcher does and queries it like the runner does."""
     from shinka.llm.query import query, sample_model_kwargs
     from shinka.vllm import VLLMConfig, VLLMServer
+    from shinka.llm.client import set_local_vllm_server
 
     conversation = next(p.metadata["llm_result"] for p in programs if p.metadata.get("llm_result"))
     server = VLLMServer(
@@ -348,6 +349,7 @@ def serve_and_query(args: argparse.Namespace, model_dir: Path, programs: List, o
         ),
     )
     with server:
+        set_local_vllm_server(server.base_url, server.api_key)
         kwargs = sample_model_kwargs(model_names=f"local-{args.model}", temperatures=0.75, max_tokens=2048)
         result = query(
             msg=conversation["new_msg_history"][0]["content"],

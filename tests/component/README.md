@@ -56,7 +56,8 @@ To change a setting without an option, edit the config objects in the script.
 - Every run writes to `outputs/<script>/<timestamp>/` (ignored by git):
   `summary.txt` (the checks), `component_test.log`, `args.json` (the
   options), and the run's own files: evolution results and database,
-  checkpoints, vLLM logs (`vllm_logs/vllm.out` and `vllm.err`; only
+  checkpoints, vLLM logs (`vllm.out` and `vllm.err` under `vllm_logs/`, in a
+  folder per period for `tuna_evolve.py`; only
   `vllm_serving.py` also copies them into the test log), and `report.json`
   for patch generation.
 - Checkpoints are full models (several GB each). To save them elsewhere,

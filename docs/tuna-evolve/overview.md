@@ -59,7 +59,7 @@ Should be placed in [configs/training/](../configs/training/).
 ```yaml
 training_config:
   _target_: shinka.train.configuration.DPOTrainingConfig
-  model_id: "google/gemma-3-12b-it"                        # the model id, should match the one in the evolution config, but without any "local-" prefix
+  model_id: "google/gemma-3-12b-it"                        # the model id, should match the one in the evolution config, but without any "local-" prefix (ignored if training is disabled)
   base_output_dir: ${output_dir}/dpo_checkpoints           # the directory where the checkpoints are saved; must not already contain checkpoints
   logging_steps: 10                                        # the number of training steps between logging
 
@@ -117,14 +117,53 @@ Should be placed in [configs/inference/](../configs/inference/).
 ```yaml
 vllm_config:
   _target_: shinka.vllm.VLLMConfig
-  gpu_memory_utilization: 0.9                           # the percentage of GPU memory that should be used by the KV cache
+  host: 127.0.0.1                                       # the address vLLM listens on; 0.0.0.0 to accept connections from other machines
+  port: 8000                                            # the port vLLM listens on, or auto to pick a free one at each start-up
+  gpu_memory_utilization: 0.9                           # the fraction of GPU memory vLLM may use (vLLM's default if removed)
   tensor_parallel_size: 1                               # if greater than 1, enables tensor parallelism
   pipeline_parallel_size: 1                             # if greater than 1, enables pipeline parallelism
   trust_remote_code: false                              # whether to trust custom LLM architectures (usually not necessary)
   dtype: auto                                           # one of [auto, half, float16, bfloat16, float, float32]
   max_model_len: 8K                                     # the maximum context length (prompt + reply), e.g. 8K or 16384
-  log_dir: ${output_dir}/vllm_logs                      # the directory where vllm logs should be saved
+  extra_args: {}                                        # other flags of `vllm serve` (see below)
+  env: {}                                               # environment variables of the vLLM server (see below)
+  log_dir: ${output_dir}/vllm_logs                      # the directory where vllm logs should be saved, in a folder per period with training
 ```
+
+These settings are optional, and left to vLLM when unset:
+
+| Setting | Meaning |
+|---|---|
+| `api_key` | The key vLLM requires from clients. Prefer `VLLM_API_KEY` in `.env`, which is used when `api_key` is unset: the configuration is printed and saved with the run. Worth setting with `host: 0.0.0.0` |
+| `seed` | The random seed of sampling (vLLM 0.32 uses 0) |
+| `generation_config` | Where default sampling parameters come from: `auto` (the model's `generation_config.json`, vLLM's default), `vllm` (vLLM's own defaults), or a folder with a `generation_config.json`. Parameters of a request, like its temperature, take precedence over both |
+| `max_num_seqs` | The maximum number of requests vLLM processes at once |
+| `enforce_eager` | `true` to run without CUDA graphs: vLLM starts faster and generates more slowly. The server restarts after every training period, so start-up time adds up |
+
+The clients of `local-` models connect to the server at the `host` and `port`
+it was started with.
+
+`extra_args` passes any other flag of
+[`vllm serve`](https://docs.vllm.ai/en/latest/configuration/serve_args.html),
+by name without the leading dashes. `true` passes the flag alone, `false` its
+`--no-` form, a list its items after the flag, and a mapping is passed as JSON.
+Flags that are settings above (e.g. `seed`), and the flags TunaEvolve sets
+itself (`host`, `port`, `api-key`, `served-model-name`, ...), are refused.
+
+```yaml
+vllm_config:
+  extra_args:
+    enable-prefix-caching: false
+    max-num-batched-tokens: 8192
+    compilation-config: {cudagraph_capture_sizes: [1, 2, 4, 8]}
+  env:
+    VLLM_USE_FLASHINFER_SAMPLER: 1                      # true and false are passed as 1 and 0
+```
+
+Variables in `env` take precedence over the environment TunaEvolve runs in
+(the shell and `.env`). On the command line, a key that isn't in the
+configuration yet is added with `+`:
+`uv run main.py +vllm_config.extra_args.max-num-batched-tokens=8192 +vllm_config.env.VLLM_LOGGING_LEVEL=DEBUG`.
 
 - For tensor parallelism, if running a single model, it is recommended that the size matches the number of GPUs in the node.
 If you have 4 GPUs available, set `tensor_parallel_size: 4`.

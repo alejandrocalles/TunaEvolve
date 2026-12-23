@@ -26,7 +26,7 @@ import time
 import traceback
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, NoReturn
+from typing import Any, Dict, List, NoReturn, Optional
 
 from dotenv import load_dotenv
 
@@ -37,9 +37,8 @@ REPO_ROOT = COMPONENT_DIR.parent.parent
 
 load_dotenv(REPO_ROOT / ".env")
 
-# the client of `local-` models (shinka/llm/client.py) expects the server here
+# the default port of VLLMConfig
 PORT = 8000
-CLIENT_URL = f"http://localhost:{PORT}"
 
 EXIT_PASSED, EXIT_FAILED, EXIT_SKIPPED = 0, 1, 77
 
@@ -174,6 +173,7 @@ def main() -> None:
         sys.exit(EXIT_FAILED)
 
     from shinka.vllm import VLLMConfig, VLLMServer
+    from shinka.llm.client import set_local_vllm_server
 
     served_model_name = args.served_model_name or args.model
     log_dir = output_dir / "vllm_logs"
@@ -186,15 +186,14 @@ def main() -> None:
         config=VLLMConfig(
             gpu_memory_utilization=args.gpu_memory_utilization,
             log_dir=log_dir,
+            port=PORT,
             **config_kwargs,
         ),
-        port=PORT,
     )
     logger.info(f"Context length (max_model_len): {server.config.max_model_len}, weights dtype: {server.config.dtype}")
     checks = Checks(output_dir)
 
-    # VLLMServer.start doesn't start a server if the port is taken, so the
-    # test would query whatever is listening there
+    # VLLMServer.start refuses to start if the port is taken: say why up front
     if server._query_port_status() != VLLMServer.PortStatus.NOT_IN_USE:
         checks.check(f"port {PORT} is free", False, "another process is listening on it; stop it and rerun")
         checks.finish()
@@ -218,7 +217,9 @@ def main() -> None:
 
         try:
             if started:
-                check_models_endpoint(served_model_name, checks)
+                # point the client of `local-` models at the server, like the launcher does
+                set_local_vllm_server(server.base_url, server.api_key)
+                check_models_endpoint(server.base_url, server.api_key, served_model_name, checks)
                 check_query(served_model_name, args.max_tokens, checks)
         finally:
             # ==================================================================
@@ -239,10 +240,12 @@ def main() -> None:
     checks.finish()
 
 
-def check_models_endpoint(served_model_name: str, checks: Checks) -> None:
+def check_models_endpoint(base_url: str, api_key: Optional[str], served_model_name: str, checks: Checks) -> None:
     """Checks that the server lists the model under its served name."""
     try:
-        with urllib.request.urlopen(f"{CLIENT_URL}/v1/models", timeout=30) as response:
+        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        request = urllib.request.Request(f"{base_url}/models", headers=headers)
+        with urllib.request.urlopen(request, timeout=30) as response:
             models = [m["id"] for m in json.load(response)["data"]]
         details = f"models: {models}"
     except Exception as error:
