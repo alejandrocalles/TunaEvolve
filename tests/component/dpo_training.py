@@ -8,7 +8,7 @@ with vLLM and queried through the same client code as the runner.
 
 Requirements:
     - a GPU with enough memory for the model
-    - access to the model weights (`huggingface-cli login` for gated models)
+    - access to the model weights (`hf auth login` for gated models)
 
 Usage:
     uv run tests/component/dpo_training.py --model google/gemma-3-4b-it

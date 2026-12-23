@@ -10,6 +10,7 @@ checks don't create a CUDA context in the calling process.
 import dataclasses
 import importlib.metadata
 import os
+import re
 import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -17,17 +18,22 @@ from typing import List, Optional, Tuple
 TROUBLESHOOTING = "docs/tuna-evolve/troubleshooting.md"
 
 # Every CUDA 12.x build runs on a driver >= 525.60.13 (CUDA 12.0) thanks to
-# CUDA minor version compatibility.
+# CUDA minor version compatibility, which doesn't extend across major versions.
 MIN_DRIVER_CUDA = (12, 0)
-# CUDA version that the vLLM wheels on PyPI are compiled with, per vLLM minor
-# version. PyTorch reports its own (torch.version.cuda), but vLLM doesn't, and
-# its kernels can need a newer driver than PyTorch's. Add an entry when
-# upgrading vLLM; versions not listed here are not checked.
+# Oldest driver for each CUDA major version, for the error messages.
+MIN_DRIVER_VERSIONS = {12: "525.60.13", 13: "580.65.06"}
+# CUDA version that vLLM wheels without a local version label (those on PyPI)
+# are compiled with, per vLLM minor version. Wheels from wheels.vllm.ai carry it
+# in their version (e.g. 0.32.0+cu129, which the project installs). PyTorch
+# reports its own (torch.version.cuda), but vLLM doesn't, and its kernels can
+# need a newer driver than PyTorch's. Versions not listed here are not checked.
 VLLM_CUDA_BUILDS = {
     (0, 13): (12, 9),
+    (0, 32): (13, 0),
 }
-# Oldest GPU architecture supported by vLLM and by the PyTorch CUDA 12.8 build.
-MIN_COMPUTE_CAPABILITY = (7, 0)
+# Oldest GPU architecture that the PyTorch CUDA 12.9 build has kernels for
+# (Turing): its x86_64 wheels are built for 7.5, 8.0, 8.6, 9.0, 10.0 and 12.0.
+MIN_COMPUTE_CAPABILITY = (7, 5)
 # CUDA libraries that the pip packages bring themselves. A copy of them on
 # LD_LIBRARY_PATH (e.g. from `module load cuda`) can be loaded instead.
 BUNDLED_LIBRARIES = ("libcudart.so", "libcublas.so", "libcudnn.so", "libnccl.so")
@@ -144,7 +150,7 @@ def _query_packages(report: CudaReport) -> None:
         )
     try:
         report.vllm_version = importlib.metadata.version("vllm")
-        report.vllm_cuda = VLLM_CUDA_BUILDS.get(_parse_version(report.vllm_version))
+        report.vllm_cuda = _vllm_cuda(report.vllm_version)
     except importlib.metadata.PackageNotFoundError:
         report.errors.append("vLLM is not installed; run `uv sync`")
 
@@ -176,10 +182,24 @@ def _check(report: CudaReport) -> None:
                 builds.append(("PyTorch", _parse_version(report.torch_cuda)))
             if report.vllm_cuda is not None:
                 builds.append(("vLLM", report.vllm_cuda))
+            # minor version compatibility doesn't cover a newer major version
+            newer_major = [
+                f"{name} was built for CUDA {'.'.join(map(str, cuda))}"
+                for name, cuda in builds if report.driver_cuda[0] < cuda[0]
+            ]
             newer = [
                 f"{name} was built for CUDA {'.'.join(map(str, cuda))}"
-                for name, cuda in builds if report.driver_cuda < cuda
+                for name, cuda in builds if report.driver_cuda[0] == cuda[0] and report.driver_cuda < cuda
             ]
+            if newer_major:
+                majors = sorted({cuda[0] for _, cuda in builds if report.driver_cuda[0] < cuda[0]})
+                drivers = ", ".join(f"{MIN_DRIVER_VERSIONS.get(major, 'a newer driver')} for CUDA {major}"
+                                    for major in majors)
+                report.errors.append(
+                    f"the NVIDIA driver {report.driver_version} supports CUDA up to {driver_cuda}, but "
+                    f"{' and '.join(newer_major)}, which needs a newer driver ({drivers}). Run `uv sync` to "
+                    f"install the CUDA 12.9 builds the project uses, or update the NVIDIA driver"
+                )
             if newer:
                 report.warnings.append(
                     f"the NVIDIA driver {report.driver_version} supports CUDA up to {driver_cuda}, but "
@@ -194,7 +214,8 @@ def _check(report: CudaReport) -> None:
         if gpu.compute_capability < MIN_COMPUTE_CAPABILITY:
             report.errors.append(
                 f"GPU {gpu.index} ({gpu.name}) has compute capability "
-                f"{'.'.join(map(str, gpu.compute_capability))}, but vLLM and PyTorch need 7.0 or newer"
+                f"{'.'.join(map(str, gpu.compute_capability))}, but the PyTorch build that TunaEvolve uses "
+                f"needs {'.'.join(map(str, MIN_COMPUTE_CAPABILITY))} or newer (Turing or newer GPUs)"
             )
 
     if report.gpus and report.cuda_visible_devices is not None:
@@ -212,8 +233,19 @@ def _check(report: CudaReport) -> None:
 
 
 def _parse_version(version: str) -> Tuple[int, int]:
-    major, minor, *_ = (version.split(".") + ["0"])
+    major, minor, *_ = (version.split("+")[0].split(".") + ["0"])
     return int(major), int(minor)
+
+
+def _vllm_cuda(version: str) -> Optional[Tuple[int, int]]:
+    """The CUDA version a vLLM build is compiled with, from its local version label
+    (e.g. 0.32.0+cu129) or, for wheels without one, from VLLM_CUDA_BUILDS."""
+    match = re.fullmatch(r"cu(\d+)(\d)", version.partition("+")[2])
+    if match:
+        return int(match.group(1)), int(match.group(2))
+    if "+" in version:
+        return None  # a CPU, ROCm, ... build, or a build from source
+    return VLLM_CUDA_BUILDS.get(_parse_version(version))
 
 
 def main() -> None:

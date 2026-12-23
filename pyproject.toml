@@ -11,13 +11,12 @@ authors = [
 ]
 readme = "README.md"
 license = {text = "MIT"}
-requires-python = ">=3.10, <3.13"
+requires-python = ">=3.11, <3.13"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
 ]
@@ -45,17 +44,38 @@ dependencies = [
     "adjustText",
     "markdown",
     "aiofiles",
-    "google-generativeai",
+    "google-genai>=3.12.0",
     "galois>=0.4.9",
-    "vllm>=0.13.0",
+    "vllm==0.32.0",
+    "torch==2.13.0",
+    "torchvision==0.28.0",
+    "torchaudio==2.11.0",
+    "torchcodec==0.15.0",
     "psutil>=7.2.0",
     "aiolimiter>=1.2.1",
-    "datasets>=4.5.0",
-    "peft>=0.18.1",
-    "trl>=0.29.1",
-    "transformers>=4.57.6",
+    "datasets>=4.7.0",
+    "peft>=0.22.0",
+    "trl>=1.20.0",
+    "transformers>=5.19.0",
     "nvidia-ml-py",
 ]
+
+[tool.uv.sources]
+vllm = { index = "vllm-cu129" }
+torch = { index = "pytorch-cu129" }
+torchvision = { index = "pytorch-cu129" }
+torchaudio = { index = "pytorch-cu129" }
+torchcodec = { index = "pytorch-cu129" }
+
+[[tool.uv.index]]
+name = "vllm-cu129"
+url = "https://wheels.vllm.ai/0.32.0/cu129"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu129"
+url = "https://download.pytorch.org/whl/cu129"
+explicit = true
 
 [project.scripts]
 tuna_doctor = "shinka.utils.cuda_env:main"

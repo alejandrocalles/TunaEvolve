@@ -13,7 +13,7 @@ The following document is the README for the original ShinkaEvolve project.
 </h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/python-%3E%3D3.10-blue" />
+  <img src="https://img.shields.io/badge/python-%3E%3D3.11-blue" />
   <a href="https://github.com/SakanaAI/ShinkaEvolve/blob/master/LICENSE.md"><img src="https://img.shields.io/badge/license-Apache2.0-blue.svg" /></a>
   <a href="https://github.com/astral-sh/ruff"><img src="https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json" /></a>
   <a href="http://arxiv.org/abs/2509.19349"><img src="http://img.shields.io/badge/paper-arxiv.2509.19349-B31B1B.svg" /></a>

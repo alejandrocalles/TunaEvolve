@@ -5,7 +5,7 @@ ShinkaEvolve with Reinforcement Learning Fine-Tuning.
 ## Requirements
 
 - Linux on x86_64.
-- An NVIDIA GPU with compute capability 7.0 or newer (e.g. V100, T4, A100, L4, H100).
+- An NVIDIA GPU with compute capability 7.5 or newer (e.g. T4, A100, L4, H100).
 - An NVIDIA driver that supports CUDA 12: version 525.60.13 or newer, 575 or newer recommended.
   You don't need to install the CUDA Toolkit: `uv sync` installs the CUDA libraries that PyTorch and vLLM need.
 - [`uv`](https://docs.astral.sh/uv/getting-started/installation/).
@@ -99,8 +99,11 @@ training_config:
 ```
 
 - For an explanation on each parameter in the `hyperparameters` entry, see the
-[`DPOConfig` documentation](https://huggingface.co/docs/trl/v0.27.1/en/dpo_trainer#trl.DPOConfig)
-from HuggingFace's `trl` package.
+[`DPOConfig` documentation](https://huggingface.co/docs/trl/v1.20.0/en/dpo_trainer#trl.DPOConfig)
+from HuggingFace's `trl` package. Some names differ: `batch_size` is
+`per_device_train_batch_size`, `epochs` is `num_train_epochs`, `lr_scheduler` is
+`lr_scheduler_type`, and `warmup_ratio` (in [0, 1)) is passed as `warmup_steps`,
+which reads a value below 1 as a fraction of the training steps.
 
 - For an explanation on each parameter in the `lora` entry, see the
 [`LoraConfig` documentation](https://huggingface.co/docs/peft/en/package_reference/lora)

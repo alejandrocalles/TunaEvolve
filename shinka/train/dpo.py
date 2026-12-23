@@ -92,7 +92,7 @@ def launch_dpo(
         gradient_accumulation_steps=hyperparameters.gradient_accumulation_steps,
         num_train_epochs=hyperparameters.epochs,
         lr_scheduler_type=hyperparameters.lr_scheduler,
-        warmup_ratio=hyperparameters.warmup_ratio,
+        warmup_steps=hyperparameters.warmup_ratio,
         
         # precision/hardware
         fp16=hardware_config.fp16,

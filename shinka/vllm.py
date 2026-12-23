@@ -93,8 +93,7 @@ class VLLMServer:
         
         # otherwise we can launch the server
         command = [
-            sys.executable, "-m", "vllm.entrypoints.openai.api_server",
-            "--model", self.model_path_or_id,
+            sys.executable, "-m", "vllm.entrypoints.cli.main", "serve", self.model_path_or_id,
             "--served-model-name", self.served_model_name,
             "--port", f"{self.port}",
             "--host", self.host,
