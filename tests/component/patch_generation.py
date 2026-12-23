@@ -268,6 +268,7 @@ def main() -> None:
 
     if local_models:
         from shinka.vllm import VLLMConfig, VLLMServer
+        from shinka.llm.client import set_local_vllm_server
 
         model_id = local_models[0].split("local-", 1)[1]
         server = VLLMServer(
@@ -281,6 +282,7 @@ def main() -> None:
             ),
         )
         with server:
+            set_local_vllm_server(server.base_url, server.api_key)
             asyncio.run(evolve())
     else:
         asyncio.run(evolve())

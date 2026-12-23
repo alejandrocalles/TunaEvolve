@@ -2,12 +2,14 @@ import gc
 import pathlib
 import logging
 import shutil
-from typing import Optional
+import contextlib
+from typing import Iterator, Optional
 
 import torch
 from huggingface_hub import list_repo_files, snapshot_download
 
 from shinka.core import TunaEvolutionRunner
+from shinka.llm.client import local_vllm_model_ids, set_local_vllm_server
 from .dpo import launch_dpo
 from .configuration import DPOTrainingConfig
 from .dataset import build_dpo_dataset, EmptyPreferenceDatasetError
@@ -33,7 +35,15 @@ class TunaEvolveLauncher:
     async def launch(self) -> None:
         """Start this launcher."""
 
-        if self.training_config.evotune.training_enabled and not self._checkpoints_dir_is_fresh():
+        training_enabled = self.training_config.evotune.training_enabled
+        if training_enabled and not self._checkpoints_dir_is_fresh():
+            return
+
+        # check the models before evaluating the initial program, to fail early
+        try:
+            model_id = self._served_model_id()
+        except ValueError as error:
+            logger.error(f"{error}. Exiting...")
             return
 
         await self.evolution_runner.start()
@@ -43,25 +53,21 @@ class TunaEvolveLauncher:
             logger.warning(f"num_generations was 0, exiting...")
             return
 
-        if not self.training_config.evotune.training_enabled:
+        if not training_enabled:
             logger.warning(f"Training disabled, running evolution runner for {num_generations} generations")
-            if (model_id := self._get_model_id()) is None:
+            if model_id is None:
+                logger.info("No local model is used: not starting a vLLM server")
+                await self.evolution_runner.run(num_steps=num_generations)
                 return
 
             vllm_server = VLLMServer(
                 model_path_or_id=model_id,
                 served_model_name=model_id,
-                host="0.0.0.0",
-                port=8000,
                 config=self.vllm_config,
             )
-            with vllm_server:
+            with self._serving(vllm_server):
                 await self.evolution_runner.run(num_steps=num_generations)
 
-            return
-        
-        
-        if (model_id := self._get_model_id()) is None:
             return
 
         period_index = 0
@@ -76,11 +82,10 @@ class TunaEvolveLauncher:
             vllm_server = VLLMServer(
                 model_path_or_id=self._save_dir(period_index=period_index),
                 served_model_name=model_id,
-                host="0.0.0.0",
-                port=8000,
                 config=self.vllm_config,
+                log_subdir=self._period_name(period_index),
             )
-            with vllm_server:
+            with self._serving(vllm_server):
                 await self.evolution_runner.run(num_steps=num_generations_per_period)
 
             if self.evolution_runner.completed_generations >= num_generations:
@@ -111,6 +116,14 @@ class TunaEvolveLauncher:
             torch.cuda.empty_cache()
             period_index += 1
     
+    @staticmethod
+    @contextlib.contextmanager
+    def _serving(server: VLLMServer) -> Iterator[VLLMServer]:
+        """Runs `server` and points the clients of local models at it."""
+        with server:
+            set_local_vllm_server(server.base_url, server.api_key)
+            yield server
+
     @staticmethod
     def _copy_base_model(model_id: str, destination: pathlib.Path) -> None:
         """Copies the files of the base model to `destination`, which is served
@@ -156,9 +169,13 @@ class TunaEvolveLauncher:
             return False
         return True
 
-    def _base_checkpoints_path(self, period_index: int) -> pathlib.Path:
+    def _period_name(self, period_index: int) -> str:
+        """The name of the period in folder names, e.g. "period_03"."""
         num_digits = len(str(self._num_training_periods))
-        return self.base_output_dir.joinpath(f"checkpoints_for_period_{period_index:0{num_digits}d}")
+        return f"period_{period_index:0{num_digits}d}"
+
+    def _base_checkpoints_path(self, period_index: int) -> pathlib.Path:
+        return self.base_output_dir.joinpath(f"checkpoints_for_{self._period_name(period_index)}")
     
     def _base_checkpoints_dir(self, period_index: int) -> str:
         return str(self._base_checkpoints_path(period_index))
@@ -177,18 +194,41 @@ class TunaEvolveLauncher:
             return 0
         return (self.evolution_runner.evo_config.num_generations - 1) // self.training_config.evotune.num_generations_per_period
     
-    def _get_model_id(self) -> Optional[str]:
-        model_id = self.training_config.model_id
-        valid = any([
-            model_id in [model_name, model_name.split("local-")[-1]]
-            for model_name in self.evolution_runner.llm.model_names
+    def _served_model_id(self) -> Optional[str]:
+        """The model the vLLM server serves to the evolution runner: the trained
+        model if training is enabled, otherwise the local model used by the
+        runner, if any.
+
+        Raises:
+            ValueError:
+                If the models of the evolution configuration don't fit: one
+                vLLM server serves a single model.
+        """
+        evo_config = self.evolution_runner.evo_config
+        llm_model_ids = local_vllm_model_ids(evo_config.llm_models)
+        model_ids = local_vllm_model_ids([
+            *evo_config.llm_models,
+            *(evo_config.meta_llm_models or []),
+            *(evo_config.novelty_llm_models or []),
         ])
-        if not valid:
-            # This could be a warning, and we could continue,
-            # but it's better to crash as soon as possible
-            logger.error(
+
+        if not self.training_config.evotune.training_enabled:
+            if len(model_ids) > 1:
+                raise ValueError(
+                    f"The evolution configuration uses several local models ({', '.join(sorted(model_ids))}), "
+                    f"but a single vLLM server is started, which serves one model"
+                )
+            return next(iter(model_ids), None)
+
+        model_id = self.training_config.model_id
+        if model_id not in llm_model_ids:
+            raise ValueError(
                 f"The trained model id was {model_id}, but it was not found "
-                f"in the list of model names"
+                f"in the list of model names (as local-{model_id})"
             )
-            return None
+        if other_ids := model_ids - {model_id}:
+            raise ValueError(
+                f"The evolution configuration uses local models other than the trained model {model_id} "
+                f"({', '.join(sorted(other_ids))}), but the vLLM server only serves the trained model"
+            )
         return model_id

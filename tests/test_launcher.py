@@ -1,0 +1,121 @@
+import asyncio
+import types
+
+import pytest
+
+from shinka.train import launcher as launcher_module
+from shinka.train.launcher import TunaEvolveLauncher
+from shinka.train.configuration import DPOTrainingConfig, EvoTuneConfig
+from shinka.vllm import VLLMConfig
+
+
+class FakeRunner:
+    def __init__(self, llm_models, meta_llm_models=None, novelty_llm_models=None, num_generations=3):
+        self.evo_config = types.SimpleNamespace(
+            llm_models=llm_models,
+            meta_llm_models=meta_llm_models,
+            novelty_llm_models=novelty_llm_models,
+            num_generations=num_generations,
+        )
+        self.completed_generations = 0
+        self.started = False
+        self.steps = []
+
+    async def start(self):
+        self.started = True
+
+    async def run(self, num_steps):
+        self.steps.append(num_steps)
+        self.completed_generations += num_steps
+
+
+def make_launcher(tmp_path, runner, training_enabled, model_id="google/gemma-3-4b-it"):
+    training_config = DPOTrainingConfig(
+        model_id=model_id,
+        base_output_dir=str(tmp_path),
+        evotune=EvoTuneConfig(training_enabled=training_enabled),
+    )
+    return TunaEvolveLauncher(evolution_runner=runner, training_config=training_config, vllm_config=VLLMConfig())
+
+
+def test_no_local_model_without_training(tmp_path):
+    launcher = make_launcher(tmp_path, FakeRunner(["gemini-3-flash-preview"]), training_enabled=False)
+    assert launcher._served_model_id() is None
+
+
+def test_local_model_without_training_is_served(tmp_path):
+    runner = FakeRunner(["gemini-3-flash-preview", "local-qwen/qwen3-4b"])
+    # the trained model id is ignored without training
+    assert make_launcher(tmp_path, runner, training_enabled=False)._served_model_id() == "qwen/qwen3-4b"
+
+
+def test_several_local_models_without_training_are_refused(tmp_path):
+    runner = FakeRunner(["local-qwen/qwen3-4b"], meta_llm_models=["local-google/gemma-3-4b-it"])
+    with pytest.raises(ValueError, match="several local models"):
+        make_launcher(tmp_path, runner, training_enabled=False)._served_model_id()
+
+
+def test_trained_model_must_be_a_local_model(tmp_path):
+    runner = FakeRunner(["google/gemma-3-4b-it"])
+    with pytest.raises(ValueError, match="not found"):
+        make_launcher(tmp_path, runner, training_enabled=True)._served_model_id()
+
+
+def test_trained_model_is_served(tmp_path):
+    runner = FakeRunner(["gemini-3-flash-preview", "local-google/gemma-3-4b-it"])
+    assert make_launcher(tmp_path, runner, training_enabled=True)._served_model_id() == "google/gemma-3-4b-it"
+
+
+def test_other_local_models_with_training_are_refused(tmp_path):
+    runner = FakeRunner(["local-google/gemma-3-4b-it"], novelty_llm_models=["local-qwen/qwen3-4b"])
+    with pytest.raises(ValueError, match="other than the trained model"):
+        make_launcher(tmp_path, runner, training_enabled=True)._served_model_id()
+
+
+def test_evolution_without_local_model_starts_no_server(tmp_path, monkeypatch):
+    def no_server(*args, **kwargs):
+        raise AssertionError("a vLLM server was started")
+
+    monkeypatch.setattr(launcher_module, "VLLMServer", no_server)
+    runner = FakeRunner(["gemini-3-flash-preview"])
+    asyncio.run(make_launcher(tmp_path, runner, training_enabled=False).launch())
+    assert runner.started and runner.steps == [3]
+
+
+def test_invalid_models_stop_before_evolution(tmp_path):
+    runner = FakeRunner(["local-qwen/qwen3-4b", "local-google/gemma-3-4b-it"])
+    asyncio.run(make_launcher(tmp_path, runner, training_enabled=False).launch())
+    assert not runner.started
+
+
+def test_clients_are_pointed_at_the_server(tmp_path, monkeypatch):
+    servers = []
+
+    class FakeServer:
+        def __init__(self, model_path_or_id, served_model_name, config, log_subdir=None):
+            self.model_path_or_id, self.log_subdir = model_path_or_id, log_subdir
+            self.base_url, self.api_key = "http://127.0.0.1:9123/v1", "key"
+            servers.append(self)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    addresses = []
+    monkeypatch.setattr(launcher_module, "VLLMServer", FakeServer)
+    monkeypatch.setattr(launcher_module, "set_local_vllm_server", lambda url, key: addresses.append((url, key)))
+    runner = FakeRunner(["local-qwen/qwen3-4b"])
+    asyncio.run(make_launcher(tmp_path, runner, training_enabled=False).launch())
+    assert [s.model_path_or_id for s in servers] == ["qwen/qwen3-4b"]
+    assert servers[0].log_subdir is None
+    assert addresses == [("http://127.0.0.1:9123/v1", "key")]
+
+
+def test_period_names_are_used_for_checkpoints_and_logs(tmp_path):
+    runner = FakeRunner(["local-google/gemma-3-4b-it"], num_generations=25)
+    launcher = make_launcher(tmp_path, runner, training_enabled=True)
+    launcher.training_config.evotune.num_generations_per_period = 2
+    assert launcher._period_name(3) == "period_03"
+    assert launcher._base_checkpoints_path(3).name == "checkpoints_for_period_03"

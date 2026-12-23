@@ -45,7 +45,8 @@ Run these yourself and summarize the result in plain language:
 - `.env` at the repository root: which keys are set (`GEMINI_API_KEY`,
   `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `HF_TOKEN`, ...).
   Check names only; never print the values.
-- Port 8000 is free (vLLM serves the local model there).
+- Port 8000 is free (vLLM serves the local model there by default). If it isn't,
+  set `vllm_config.port` to a free port, or to `auto` to pick one at each start-up.
 - Whether a CUDA compiler is available: `command -v nvcc`, or `$CUDA_HOME/bin/nvcc`.
   It's optional (see step 6); don't suggest installing one.
 
@@ -132,7 +133,9 @@ one.
 Ask only:
 
 - **Train or not** (`training_config.evotune.training_enabled`). Without
-  training this is plain evolution with the local model.
+  training this is plain evolution with the models in `llm_models`, and
+  `training_config.model_id` is ignored. If none of them is a `local-` model,
+  no vLLM server is started and no GPU is needed.
 - **How often** (`num_generations_per_period`): the number of generations
   between training periods. It comes from the preset.
 - **LoRA** (`training_config.lora.enabled`). Recommend it unless the GPU
@@ -164,6 +167,11 @@ Set these from step 1 rather than asking:
   context length, and longer contexts use more GPU memory. If vLLM fails to
   start with a KV cache memory error, lower it.
 - `gpu_memory_utilization`: keep `0.9` unless something else uses the GPU.
+  Removing it uses vLLM's default (0.92 in vLLM 0.32).
+- Other `vllm serve` flags go in `extra_args`, by name without the dashes, and
+  environment variables of the server in `env` (see
+  [overview.md](./overview.md#2-inference-config)). Only add them if the user
+  asks.
 - **FlashInfer sampling (optional).** TunaEvolve starts vLLM with
   `VLLM_USE_FLASHINFER_SAMPLER=0`, because FlashInfer's sampling kernel is
   compiled with `nvcc` at startup and the run fails without it. If step 1
@@ -174,7 +182,9 @@ Set these from step 1 rather than asking:
   Mention that it makes sampling somewhat faster, that the first vLLM start-up
   takes a few extra minutes while the kernel compiles (it's cached afterwards),
   and that it applies to every run from this checkout: if it's shared between
-  machines, all of them need `nvcc`. It isn't a setting in the variant file.
+  machines, all of them need `nvcc`. To turn it on for one run only, set it in
+  the variant file instead, under `vllm_config.env` (it takes precedence over
+  `.env` and the shell).
   Don't make the user load a CUDA module to get `nvcc`: that also
   changes `LD_LIBRARY_PATH` (see [troubleshooting.md](./troubleshooting.md)).
 
@@ -212,12 +222,14 @@ vllm_config:
 
 Before launching, check:
 
-- [ ] `training_config.model_id` matches a `local-` entry in `llm_models`.
+- [ ] With training, `training_config.model_id` matches a `local-` entry in
+  `llm_models`, and no other `local-` model is used (one vLLM server serves one
+  model). Without training, at most one `local-` model is used.
 - [ ] The `async_llm_client_config` lists have one entry per model.
 - [ ] `patch_type_probs` has one entry per `patch_types` entry and sums to 1.
 - [ ] Every API model and the embedding model has its key in `.env`.
 - [ ] Only one of `bf16` and `fp16` is true.
-- [ ] Port 8000 is free.
+- [ ] The port in `vllm_config` (8000 by default) is free, or it's `auto`.
 - [ ] The resolved configuration is what you expect:
   `uv run main.py variant@_global_=<name> --cfg job` prints it without
   running anything.
@@ -237,7 +249,8 @@ uv run main.py variant@_global_=<name>
 Note that the default groups must be overridden with their `@_global_` package
 on the command line (`variant@_global_=...`, `inference@_global_=...`); plain
 `variant=...` fails. Results go to `results/<exp_name>/<timestamp>_<name>/`; vLLM logs go
-to `vllm_logs/` inside it. Progress can be watched with
+to `vllm_logs/` inside it, in a folder per evolution period with training
+(`vllm_logs/period_0/`, ...). Progress can be watched with
 `uv run shinka_visualize` (see [../webui.md](../webui.md)).
 
 ## Common errors
@@ -245,8 +258,10 @@ to `vllm_logs/` inside it. Progress can be watched with
 | Symptom | Likely cause |
 |---|---|
 | `The trained model id was ... but it was not found` | `model_id` doesn't match the `local-` entry in `llm_models`. |
-| `Could not find nvcc` in `vllm_logs/vllm.err` | `VLLM_USE_FLASHINFER_SAMPLER=1` is set (in `.env` or the shell) on a machine without a CUDA compiler: remove it. See [troubleshooting.md](./troubleshooting.md). |
-| vLLM times out or exits early | Not enough GPU memory: lower `max_model_len`, use a smaller model, or check `vllm_logs/vllm.err` in the run's directory. If the message says the logs show a CUDA error, see [troubleshooting.md](./troubleshooting.md). |
+| `several local models` or `local models other than the trained model` | The configuration uses more `local-` models than the one vLLM server serves (see the checklist in step 7). |
+| `Can't start the vLLM server at ...: another process is listening on port ...` | Something else uses the port, e.g. a vLLM server left over from an earlier run: stop it, or set `vllm_config.port` (or `auto`). |
+| `Could not find nvcc` in `vllm.err` | `VLLM_USE_FLASHINFER_SAMPLER=1` is set (in `.env`, the shell or `vllm_config.env`) on a machine without a CUDA compiler: remove it. See [troubleshooting.md](./troubleshooting.md). |
+| vLLM times out or exits early | Not enough GPU memory: lower `max_model_len`, use a smaller model, or check `vllm.err` under `vllm_logs/` in the run's directory. If the message says the logs show a CUDA error, see [troubleshooting.md](./troubleshooting.md). |
 | `main.py` stops before printing the configuration, with a "CUDA environment" report | A driver or GPU problem found at startup: see the report and [troubleshooting.md](./troubleshooting.md). |
 | CUDA out of memory during training | Enable LoRA, lower `batch_size` (raise `gradient_accumulation_steps`), or lower `max_length`. |
 | `Resuming training is not supported` | `base_output_dir` already has checkpoints; use a new run name. |

@@ -1,4 +1,4 @@
-from typing import Any, Tuple
+from typing import Any, Iterable, Optional, Set, Tuple
 import os
 import anthropic
 import openai
@@ -16,6 +16,41 @@ from .models.pricing import (
 
 env_path = Path(__file__).parent.parent.parent / ".env"
 load_dotenv(dotenv_path=env_path, override=True)
+
+# Where the local vLLM server is: changed with `set_local_vllm_server` by
+# whoever starts it, since its host, port and API key are configurable
+_local_vllm_base_url = "http://127.0.0.1:8000/v1"
+_local_vllm_api_key: Optional[str] = None
+
+
+def set_local_vllm_server(base_url: str, api_key: Optional[str] = None) -> None:
+    """Sets the address and API key of the local vLLM server for the clients
+    created afterwards, in this process and in processes forked from it.
+
+    Args:
+        base_url:
+            The URL of its OpenAI-compatible API, e.g. "http://127.0.0.1:8000/v1".
+        api_key:
+            The key the server requires, if any.
+    """
+    global _local_vllm_base_url, _local_vllm_api_key
+    _local_vllm_base_url = base_url
+    _local_vllm_api_key = api_key
+
+
+def is_local_vllm_model(model_name: str) -> bool:
+    """Whether `model_name` is served by the local vLLM server."""
+    return model_name in LOCAL_VLLM_MODELS.keys() or model_name.startswith("local-")
+
+
+def local_vllm_model_id(model_name: str) -> str:
+    """The name the local vLLM server serves `model_name` under: without its `local-` prefix."""
+    return model_name.removeprefix("local-")
+
+
+def local_vllm_model_ids(model_names: Iterable[str]) -> Set[str]:
+    """The models among `model_names` that the local vLLM server must serve."""
+    return {local_vllm_model_id(name) for name in model_names if is_local_vllm_model(name)}
 
 
 def get_client_llm(
@@ -107,9 +142,10 @@ def get_client_llm(
                 client,
                 mode=instructor.Mode.GEMINI_JSON,
             )
-    elif model_name in LOCAL_VLLM_MODELS.keys() or model_name.startswith("local-"):
-        api_key="EMPTY" # vLLM requires a placeholder API key
-        base_url="http://localhost:8000/v1"
+    elif is_local_vllm_model(model_name):
+        # the OpenAI client requires a key: a placeholder if the server needs none
+        api_key = _local_vllm_api_key or "EMPTY"
+        base_url = _local_vllm_base_url
         client = openai.AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,
@@ -120,8 +156,7 @@ def get_client_llm(
         if structured_output:
             client = instructor.from_openai(client, mode=instructor.Mode.MD_JSON)
         if model_name.startswith("local-"):
-            # get rid of the local- prefix
-            model_name = model_name.split("local-")[-1]
+            model_name = local_vllm_model_id(model_name)
             setattr(client, "_has_local_provider", True)
     else:
         raise ValueError(f"Model {model_name} not supported.")
