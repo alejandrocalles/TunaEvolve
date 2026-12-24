@@ -1,21 +1,26 @@
 import gc
+import json
+import time
 import pathlib
 import logging
 import shutil
 import contextlib
-from typing import Iterator, Optional
+from typing import Any, Dict, Iterator, Optional
 
 import torch
 from huggingface_hub import list_repo_files, snapshot_download
 
 from shinka.core import TunaEvolutionRunner
 from shinka.llm.client import local_vllm_model_ids, set_local_vllm_server
-from .dpo import launch_dpo
+from .distributed import run_dpo_training
 from .configuration import DPOTrainingConfig
 from .dataset import build_dpo_dataset, EmptyPreferenceDatasetError
 from shinka.vllm import VLLMServer, VLLMConfig
 
 logger = logging.getLogger(__name__)
+
+# the durations of the phases of each period, one JSON object per line, in `base_output_dir`
+PERIOD_TIMINGS_FILE = "period_timings.jsonl"
 
 class TunaEvolveLauncher:
     def __init__(
@@ -79,6 +84,8 @@ class TunaEvolveLauncher:
             # ==================================================================
             #       Evolution
             # ==================================================================
+            timings: Dict[str, Any] = {"period": period_index}
+            start = time.perf_counter()
             vllm_server = VLLMServer(
                 model_path_or_id=self._save_dir(period_index=period_index),
                 served_model_name=model_id,
@@ -86,14 +93,19 @@ class TunaEvolveLauncher:
                 log_subdir=self._period_name(period_index),
             )
             with self._serving(vllm_server):
+                timings["vllm_startup_s"] = time.perf_counter() - start
                 await self.evolution_runner.run(num_steps=num_generations_per_period)
+            # includes stopping the server
+            timings["evolution_s"] = time.perf_counter() - start - timings["vllm_startup_s"]
 
             if self.evolution_runner.completed_generations >= num_generations:
+                self._record_timings(timings)
                 break
 
             # ==================================================================
             #       Training
             # ==================================================================
+            start = time.perf_counter()
             try:
                 dataset = build_dpo_dataset(self.evolution_runner.db.get_all_programs())
             except EmptyPreferenceDatasetError:
@@ -101,21 +113,48 @@ class TunaEvolveLauncher:
                     f"Stopping after {self.evolution_runner.completed_generations}/{num_generations} "
                     f"generations: no preference pairs could be built for training period {period_index + 1}"
                 )
+                self._record_timings(timings)
                 return
-            launch_dpo(
+            timings["dataset_s"] = time.perf_counter() - start
+            timings["preference_pairs"] = len(dataset)
+
+            start = time.perf_counter()
+            plan, training_timings = run_dpo_training(
                 dataset=dataset,
                 model_dir=self._save_dir(period_index=period_index),
                 checkpoints_dir=self._base_checkpoints_dir(period_index=period_index + 1),
                 save_dir=self._save_dir(period_index=period_index + 1),
-                hyperparameters=self.training_config.hyperparameters,
-                hardware_config=self.training_config.hardware,
-                lora_config=self.training_config.lora,
-                logging_steps=self.training_config.logging_steps,
+                training_config=self.training_config,
             )
             gc.collect()
             torch.cuda.empty_cache()
+            timings["training_s"] = time.perf_counter() - start
+            timings["training_strategy"] = plan.strategy
+            timings["training_processes"] = plan.num_processes
+            timings["training_phases_s"] = training_timings
+            self._record_timings(timings)
             period_index += 1
     
+    def _record_timings(self, timings: Dict[str, Any]) -> None:
+        """Logs the durations of the phases of a period and appends them to
+        `PERIOD_TIMINGS_FILE`."""
+        summary = ", ".join(
+            f"{name.removesuffix('_s')} {value:.0f}s" for name, value in timings.items()
+            if name.endswith("_s") and isinstance(value, (int, float))
+        )
+        phases = timings.get("training_phases_s") or {}
+        if phases:
+            summary += " (training: " + ", ".join(
+                f"{name.removesuffix('_s')} {value:.0f}s" for name, value in phases.items()
+            ) + ")"
+        logger.info(f"Period {timings['period']} durations: {summary}")
+        try:
+            self.base_output_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.base_output_dir / PERIOD_TIMINGS_FILE, "a") as file:
+                file.write(json.dumps(timings) + "\n")
+        except OSError as error:
+            logger.warning(f"Could not save the durations of period {timings['period']}: {error}")
+
     @staticmethod
     @contextlib.contextmanager
     def _serving(server: VLLMServer) -> Iterator[VLLMServer]:

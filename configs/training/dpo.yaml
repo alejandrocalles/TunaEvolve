@@ -3,6 +3,7 @@ training_config:
   model_id: "google/gemma-3-12b-it"
   base_output_dir: ${output_dir}/dpo_checkpoints
   logging_steps: 10
+  save_epoch_checkpoints: true
 
   evotune:
     _target_: shinka.train.configuration.EvoTuneConfig
@@ -19,6 +20,7 @@ training_config:
     lr_scheduler: "cosine"
     warmup_ratio: 0.1
     max_length: 2048
+    precompute_ref_log_probs: true
 
   hardware:
     _target_: shinka.train.configuration.HardwareConfig
@@ -36,3 +38,10 @@ training_config:
       - "v_proj"
       - "k_proj"
       - "o_proj"
+
+  distributed:
+    _target_: shinka.train.configuration.DistributedConfig
+    strategy: auto
+    num_processes: auto
+    keep_global_batch_size: true
+    fsdp_config: {}

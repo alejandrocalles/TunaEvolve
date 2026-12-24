@@ -13,6 +13,7 @@ Usage:
     uv run tests/component/tuna_evolve.py --model google/gemma-3-4b-it --generations 8 --no-lora
     uv run tests/component/tuna_evolve.py --model google/gemma-3-12b-it \
         --batch-size 1 --gradient-accumulation-steps 16 --gradient-checkpointing
+    uv run tests/component/tuna_evolve.py --model google/gemma-3-12b-it --distributed ddp --tensor-parallel-size 4
 """
 import argparse
 import asyncio
@@ -134,7 +135,26 @@ def parse_args() -> argparse.Namespace:
         help="Root folder for the checkpoints, saved to <root>/tuna_evolve_<timestamp>_<model> "
              "(default: the run's output folder)",
     )
+    parser.add_argument(
+        "--distributed",
+        choices=["auto", "none", "ddp", "fsdp"],
+        default="auto",
+        help="How training uses several GPUs (DistributedConfig.strategy)",
+    )
+    parser.add_argument(
+        "--num-processes",
+        type=lambda value: value if value == "auto" else int(value),
+        default="auto",
+        help="Number of GPUs for ddp and fsdp training, or auto for all the visible ones",
+    )
+    parser.add_argument(
+        "--precompute-ref",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Compute the reference log-probs once before training (precompute_ref_log_probs)",
+    )
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
+    parser.add_argument("--tensor-parallel-size", type=int, default=1, help="vLLM tensor parallelism")
     parser.add_argument(
         "--vllm-dtype",
         choices=["auto", "bfloat16", "float", "float16", "float32", "half"],
@@ -173,7 +193,13 @@ def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: 
     from shinka.launch import LocalJobConfig
     from shinka.llm import AsyncClientConfig
     from shinka.train import DPOTrainingConfig, TunaEvolveLauncher
-    from shinka.train.configuration import DPOHyperparameters, EvoTuneConfig, HardwareConfig, LoRAConfig
+    from shinka.train.configuration import (
+        DPOHyperparameters,
+        DistributedConfig,
+        EvoTuneConfig,
+        HardwareConfig,
+        LoRAConfig,
+    )
     from shinka.vllm import VLLMConfig
 
     task_dir = TASKS_DIR / args.task
@@ -224,11 +250,14 @@ def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: 
             batch_size=args.batch_size,
             gradient_accumulation_steps=args.gradient_accumulation_steps,
             max_length=args.max_length,
+            precompute_ref_log_probs=args.precompute_ref,
         ),
         lora=LoRAConfig(enabled=args.lora, target_modules=["q_proj", "v_proj", "k_proj", "o_proj"]),
+        distributed=DistributedConfig(strategy=args.distributed, num_processes=args.num_processes),
     )
     vllm_config = VLLMConfig(
         gpu_memory_utilization=args.gpu_memory_utilization,
+        tensor_parallel_size=args.tensor_parallel_size,
         log_dir=output_dir / "vllm_logs",
         **({"max_model_len": args.max_model_len} if args.max_model_len is not None else {}),
         **({"dtype": args.vllm_dtype} if args.vllm_dtype is not None else {}),
@@ -324,6 +353,32 @@ def main() -> None:
         logger.info(
             f"Evolution period {period}: {len(period_correct)}/{len(period_programs)} correct, best score "
             f"{max((p.combined_score for p in period_correct), default=float('nan')):.4f}"
+        )
+
+    from shinka.train.launcher import PERIOD_TIMINGS_FILE
+
+    timings_path = checkpoints_dir / PERIOD_TIMINGS_FILE
+    period_timings = (
+        [json.loads(line) for line in timings_path.read_text().splitlines()] if timings_path.exists() else []
+    )
+    trained_periods = [t for t in period_timings if "training_s" in t]
+    checks.check(
+        f"the durations of every period are recorded in {PERIOD_TIMINGS_FILE}",
+        len(period_timings) == expected_trainings + 1 and len(trained_periods) == expected_trainings,
+        f"{len(period_timings)} period(s), {len(trained_periods)} with training",
+    )
+    for t in trained_periods:
+        logger.info(
+            f"Period {t['period']}: evolution {t['evolution_s']:.0f}s, vLLM start-up {t['vllm_startup_s']:.0f}s, "
+            f"training {t['training_s']:.0f}s with {t['training_strategy']} on {t['training_processes']} process(es) "
+            f"({', '.join(f'{k} {v:.0f}s' for k, v in t['training_phases_s'].items())})"
+        )
+    if args.distributed != "auto":
+        strategies = sorted({t["training_strategy"] for t in trained_periods})
+        checks.check(
+            f"every training period used the {args.distributed} strategy",
+            strategies == [args.distributed],
+            f"strategies: {strategies}",
         )
 
     checks.check(

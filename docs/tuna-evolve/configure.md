@@ -155,6 +155,14 @@ batch (`batch_size × gradient_accumulation_steps`). Models with a large
 vocabulary (Gemma: 262K tokens) need memory for the logits of every token of
 the batch, so the batch size matters more for them.
 
+With several GPUs, leave `training_config.distributed.strategy: auto`: it
+trains with DDP (one process and a full copy of the model per GPU) with LoRA,
+and with FSDP (the model sharded across the GPUs) for full training or when
+the weights take more than half a GPU. Set `ddp` or `fsdp` only if the user
+asks or `auto` runs out of memory (DDP needs the whole training state to fit
+on one GPU; FSDP doesn't). `batch_size × gradient_accumulation_steps` stays
+the number of pairs per update, whatever the number of GPUs.
+
 ## Step 6: Inference (vLLM)
 
 Set these from step 1 rather than asking:
