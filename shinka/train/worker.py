@@ -12,7 +12,13 @@ import pathlib
 import sys
 from typing import List, Optional
 
+from torch.distributed.elastic.multiprocessing.errors import record
 
+
+# `record` writes the traceback of an exception to the error file `torchrun`
+# reads, so that its summary of the failure shows the cause (otherwise it only
+# says "To enable traceback see ...")
+@record
 def main(argv: Optional[List[str]] = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("spec", type=pathlib.Path, help="The specification of the training period (JSON)")
@@ -51,6 +57,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         fsdp_config=spec.fsdp_config,
         save_epoch_checkpoints=spec.save_epoch_checkpoints,
         use_cpu=spec.use_cpu,
+        log_dir=spec.log_dir,
     )
     if timings is not None and spec.timings_path is not None:
         pathlib.Path(spec.timings_path).write_text(json.dumps(timings, indent=2))

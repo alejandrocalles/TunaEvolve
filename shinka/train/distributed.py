@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import pathlib
+import struct
 import subprocess
 import sys
 import time
@@ -28,6 +29,7 @@ from .configuration import (
     DistributedConfig,
     HardwareConfig,
     LoRAConfig,
+    weights_dtype,
 )
 
 logger = logging.getLogger(__name__)
@@ -35,14 +37,23 @@ logger = logging.getLogger(__name__)
 # with LoRA, "auto" chooses DDP if the weights take at most this fraction of the memory of a GPU
 DDP_MAX_WEIGHTS_FRACTION = 0.5
 
-# the files of a distributed training period, in its checkpoints folder
+# the inputs of the training processes, in the checkpoints folder of a period
 INPUTS_DIR = "dpo_inputs"
 SPEC_FILE = "spec.json"
 DATASET_DIR = "dataset"
 TIMINGS_FILE = "timings.json"
+# the records of a training period, in its logs folder (by default, its checkpoints folder):
+# the output of the training processes
 LOG_FILE = "dpo_worker.log"
+# the preference dataset, one pair per line
+PREFERENCE_PAIRS_FILE = "preference_pairs.jsonl"
+# and a copy of `SPEC_FILE`, besides the files of `shinka.train.dpo`
 
-# the number of lines of the worker's output shown when it fails
+# the lines of the worker's output kept to explain a failure
+FAILURE_BUFFER_LINES = 1000
+# the most lines of the worker's output an exception quotes
+FAILURE_EXCERPT_LINES = 80
+# the lines of the output quoted when `torchrun`'s summary names no root cause
 FAILURE_TAIL_LINES = 40
 
 
@@ -129,13 +140,75 @@ class TrainingPlan:
         )
 
 
-def weights_size(model_dir: Union[str, pathlib.Path]) -> Optional[int]:
-    """The size in bytes of the weights of a local model (its safetensors
-    files), or `None` if unknown."""
+# bytes per element of the dtypes weights are loaded in for training
+DTYPE_SIZES = {"bfloat16": 2, "float16": 2, "float32": 4}
+
+# bytes per element of the dtypes of safetensors files
+SAFETENSORS_DTYPE_SIZES = {
+    "BOOL": 1, "U8": 1, "I8": 1, "F8_E4M3": 1, "F8_E5M2": 1,
+    "U16": 2, "I16": 2, "F16": 2, "BF16": 2,
+    "U32": 4, "I32": 4, "F32": 4,
+    "U64": 8, "I64": 8, "F64": 8,
+}
+
+
+def safetensors_tensors(path: pathlib.Path) -> List[Tuple[str, int]]:
+    """The dtype and number of elements of each tensor of a safetensors file,
+    read from its header (the first few kilobytes) without loading the weights.
+
+    Raises:
+        ValueError: The file is not a valid safetensors file.
+    """
+    with open(path, "rb") as file:
+        prefix = file.read(8)
+        if len(prefix) != 8:
+            raise ValueError(f"{path} is too short to be a safetensors file")
+        header_size, = struct.unpack("<Q", prefix)
+        if header_size > 100 * 2**20:
+            raise ValueError(f"{path} has an implausible safetensors header size ({header_size} bytes)")
+        try:
+            header = json.loads(file.read(header_size))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError(f"{path} has no valid safetensors header: {error}") from error
+    tensors = []
+    for name, info in header.items():
+        if name == "__metadata__":
+            continue
+        tensors.append((info["dtype"], math.prod(info["shape"])))
+    return tensors
+
+
+def weights_size(model_dir: Union[str, pathlib.Path], dtype: Optional[str] = None) -> Optional[int]:
+    """The memory in bytes the weights of a local model take once loaded, or
+    `None` if unknown.
+
+    Args:
+        model_dir:
+            A folder with the model's safetensors (or, failing that, .bin) files.
+        dtype:
+            The dtype the weights are loaded in ("bfloat16", "float16" or
+            "float32"), which may differ from the dtype they are stored in
+            (e.g. a bf16 checkpoint loaded in float32 takes twice its size on
+            disk). If unset, the weights keep the dtype they are stored in.
+
+    The number of elements comes from the headers of the safetensors files.
+    Without them (.bin files, or headers that can't be read), the size of the
+    files on disk is the estimate, whatever `dtype`.
+    """
     directory = pathlib.Path(model_dir)
     if not directory.is_dir():
         return None
-    files = list(directory.glob("*.safetensors")) or list(directory.glob("*.bin"))
+    safetensors_files = sorted(directory.glob("*.safetensors"))
+    if safetensors_files:
+        try:
+            tensors = [tensor for path in safetensors_files for tensor in safetensors_tensors(path)]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            logger.warning(f"Could not read the safetensors headers of {directory}, using the file sizes: {error}")
+        else:
+            if dtype is not None:
+                return sum(count for _, count in tensors) * DTYPE_SIZES[dtype] or None
+            return sum(count * SAFETENSORS_DTYPE_SIZES.get(stored, 4) for stored, count in tensors) or None
+    files = safetensors_files or sorted(directory.glob("*.bin"))
     return sum(path.stat().st_size for path in files) or None
 
 
@@ -190,17 +263,24 @@ def plan_training(
             The total memory in bytes of each visible GPU (0 if unknown), see
             `visible_gpu_memory`.
         model_weights_size:
-            The size in bytes of the weights of the model, see `weights_size`.
+            The memory in bytes the weights of the model take once loaded
+            for training, see `weights_size`.
 
     Raises:
-        ValueError: The configuration asks for more GPUs than are visible.
+        ValueError: The configuration asks for more GPUs than are visible
+            (with any strategy but "none", which ignores `num_processes`).
     """
     num_gpus = len(gpu_memory)
     strategy = distributed_config.strategy
     requested = distributed_config.num_processes
 
+    if strategy != "none" and requested != "auto" and requested > num_gpus:
+        raise ValueError(
+            f"num_processes was {requested}, but only {num_gpus} GPU(s) are visible"
+        )
+
     if strategy == "auto":
-        available = num_gpus if requested == "auto" else min(requested, num_gpus)
+        available = num_gpus if requested == "auto" else requested
         if available <= 1:
             strategy, reason = "none", f"auto: {num_gpus} GPU(s) visible"
         elif not lora_enabled:
@@ -209,7 +289,8 @@ def plan_training(
             smallest = min(gpu_memory[:available])
             if model_weights_size is not None and smallest > 0 and model_weights_size > DDP_MAX_WEIGHTS_FRACTION * smallest:
                 strategy, reason = "fsdp", (
-                    f"auto: LoRA, but the weights ({model_weights_size / 2**30:.1f} GiB) take more than "
+                    f"auto: LoRA, but the weights ({model_weights_size / 2**30:.1f} GiB in the dtype they are "
+                    f"trained in) take more than "
                     f"{DDP_MAX_WEIGHTS_FRACTION:.0%} of a GPU ({smallest / 2**30:.0f} GiB)"
                 )
             else:
@@ -224,10 +305,6 @@ def plan_training(
     if num_gpus == 0:
         raise ValueError(f"The {strategy} training strategy needs GPUs, but none is visible")
     num_processes = num_gpus if requested == "auto" else requested
-    if num_processes > num_gpus:
-        raise ValueError(
-            f"num_processes was {num_processes}, but only {num_gpus} GPU(s) are visible"
-        )
     batch = plan_batch_sizes(
         hyperparameters.batch_size,
         hyperparameters.gradient_accumulation_steps,
@@ -259,6 +336,7 @@ class WorkerSpec:
     save_epoch_checkpoints: bool = True
     timings_path: Optional[str] = None
     use_cpu: bool = False
+    log_dir: Optional[str] = None
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -320,6 +398,26 @@ def worker_env(num_processes: int = 1) -> Dict[str, str]:
     return env
 
 
+def failure_excerpt(lines: Sequence[str]) -> str:
+    """The lines of the output of failed training processes that explain the
+    failure: the "Root Cause" section of `torchrun`'s summary, which holds the
+    traceback of the first process that failed (see `shinka.train.worker`),
+    or else the last lines. Long sections keep their first and last lines:
+    the process and the exception."""
+    start = next(
+        (index for index in range(len(lines) - 1, -1, -1) if "Root Cause (first observed failure)" in lines[index]),
+        None,
+    )
+    if start is None:
+        return "".join(lines[-FAILURE_TAIL_LINES:])
+    section = list(lines[start:])
+    if len(section) > FAILURE_EXCERPT_LINES:
+        head = FAILURE_EXCERPT_LINES // 4
+        tail = FAILURE_EXCERPT_LINES - head
+        section = section[:head] + [f"  [... {len(section) - head - tail} lines ...]\n"] + section[-tail:]
+    return "".join(section)
+
+
 def run_worker(
     command: Sequence[str],
     log_path: pathlib.Path,
@@ -338,7 +436,7 @@ def run_worker(
 
     log_path.parent.mkdir(parents=True, exist_ok=True)
     logger.info(f"Starting the training processes: '{' '.join(command)}' (log: {log_path})")
-    tail: collections.deque = collections.deque(maxlen=FAILURE_TAIL_LINES)
+    tail: collections.deque = collections.deque(maxlen=FAILURE_BUFFER_LINES)
     with open(log_path, "w", buffering=1) as log_file:
         process = subprocess.Popen(
             list(command),
@@ -364,8 +462,8 @@ def run_worker(
             raise
     if return_code != 0:
         raise DistributedTrainingError(
-            f"The training processes exited with code {return_code}. Last lines of {log_path}:\n"
-            + "".join(tail)
+            f"The training processes exited with code {return_code} (full output: {log_path}):\n"
+            + failure_excerpt(list(tail))
         )
 
 
@@ -377,6 +475,7 @@ def run_dpo_training(
     training_config: DPOTrainingConfig,
     gpu_memory: Optional[Sequence[int]] = None,
     use_cpu: bool = False,
+    log_dir: Optional[str] = None,
 ) -> Tuple[TrainingPlan, Dict[str, float]]:
     """Trains a model with DPO for one training period, in this process or
     with one process per GPU depending on `training_config.distributed`.
@@ -387,8 +486,14 @@ def run_dpo_training(
         gpu_memory:
             The memory of each visible GPU in bytes; read with NVML if unset.
         use_cpu:
-            Train on the CPU (with `gloo` with several processes), for tests:
-            `gpu_memory` then only gives the number of processes.
+            Train on the CPU, in this process or in several (with `gloo`), for
+            tests: `gpu_memory` then only gives the number of processes.
+        log_dir:
+            The folder for the records of the period (the preference pairs,
+            the metrics and arguments of training, and with several processes
+            their output and specification), e.g. next to the other outputs of
+            the run when the checkpoints are on another filesystem;
+            `checkpoints_dir` if unset.
 
     Returns:
         The plan of the period, and the duration of each phase of training
@@ -403,7 +508,9 @@ def run_dpo_training(
         hyperparameters=training_config.hyperparameters,
         lora_enabled=training_config.lora.enabled,
         gpu_memory=gpu_memory,
-        model_weights_size=weights_size(model_dir),
+        model_weights_size=weights_size(
+            model_dir, dtype=weights_dtype(training_config.hardware, training_config.lora)
+        ),
     )
     logger.info(f"Training plan: {plan.describe()}")
     if not plan.batch.exact:
@@ -415,8 +522,15 @@ def run_dpo_training(
             f"{plan.batch.global_batch_size} pairs per update instead"
         )
 
+    log_dir = log_dir or checkpoints_dir
+    pairs_path = pathlib.Path(log_dir) / PREFERENCE_PAIRS_FILE
+    pairs_path.parent.mkdir(parents=True, exist_ok=True)
+    dataset.to_json(str(pairs_path), lines=True, force_ascii=False)
+
     if plan.strategy == "none":
         timings = launch_dpo(
+            log_dir=log_dir,
+            use_cpu=use_cpu,
             dataset=dataset,
             model_dir=model_dir,
             checkpoints_dir=checkpoints_dir,
@@ -451,13 +565,16 @@ def run_dpo_training(
         save_epoch_checkpoints=training_config.save_epoch_checkpoints,
         timings_path=str(inputs_dir / TIMINGS_FILE),
         use_cpu=use_cpu,
+        log_dir=str(log_dir),
     )
     spec_path = inputs_dir / SPEC_FILE
     spec.save(spec_path)
+    if pathlib.Path(log_dir).resolve() != pathlib.Path(checkpoints_dir).resolve():
+        spec.save(pathlib.Path(log_dir) / SPEC_FILE)
 
     run_worker(
         worker_command(spec_path, plan.num_processes),
-        log_path=pathlib.Path(checkpoints_dir) / LOG_FILE,
+        log_path=pathlib.Path(log_dir) / LOG_FILE,
         env=worker_env(plan.num_processes),
     )
     total = time.perf_counter() - start

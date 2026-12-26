@@ -12,14 +12,15 @@ from huggingface_hub import list_repo_files, snapshot_download
 
 from shinka.core import TunaEvolutionRunner
 from shinka.llm.client import local_vllm_model_ids, set_local_vllm_server
-from .distributed import run_dpo_training
+from .distributed import PREFERENCE_PAIRS_FILE, run_dpo_training
 from .configuration import DPOTrainingConfig
 from .dataset import build_dpo_dataset, EmptyPreferenceDatasetError
 from shinka.vllm import VLLMServer, VLLMConfig
 
 logger = logging.getLogger(__name__)
 
-# the durations of the phases of each period, one JSON object per line, in `base_output_dir`
+# the durations of the phases of each period, one JSON object per line, in
+# `training_config.log_dir` (by default, `base_output_dir`)
 PERIOD_TIMINGS_FILE = "period_timings.jsonl"
 
 class TunaEvolveLauncher:
@@ -36,13 +37,18 @@ class TunaEvolveLauncher:
         self.verbose = verbose
 
         self.base_output_dir = pathlib.Path(self.training_config.base_output_dir)
+        self.log_dir: Optional[pathlib.Path] = (
+            pathlib.Path(self.training_config.log_dir) if self.training_config.log_dir else None
+        )
 
     async def launch(self) -> None:
         """Start this launcher."""
 
         training_enabled = self.training_config.evotune.training_enabled
-        if training_enabled and not self._checkpoints_dir_is_fresh():
-            return
+        if training_enabled:
+            if not self._checkpoints_dir_is_fresh():
+                return
+            self._clear_period_timings()
 
         # check the models before evaluating the initial program, to fail early
         try:
@@ -125,6 +131,7 @@ class TunaEvolveLauncher:
                 checkpoints_dir=self._base_checkpoints_dir(period_index=period_index + 1),
                 save_dir=self._save_dir(period_index=period_index + 1),
                 training_config=self.training_config,
+                log_dir=self._training_log_dir(period_index=period_index + 1),
             )
             gc.collect()
             torch.cuda.empty_cache()
@@ -135,6 +142,19 @@ class TunaEvolveLauncher:
             self._record_timings(timings)
             period_index += 1
     
+    def _clear_period_timings(self) -> None:
+        """Removes the durations of a previous run from `PERIOD_TIMINGS_FILE`,
+        so that the file only holds the periods of this run.
+
+        A run that recorded durations also created checkpoint folders, which
+        `_checkpoints_dir_is_fresh` refuses: a file left here comes from a
+        run whose checkpoint folders were removed.
+        """
+        path = self._timings_path
+        if path.exists():
+            logger.warning(f"Removing {path}, which holds the durations of the periods of a previous run")
+            path.unlink()
+
     def _record_timings(self, timings: Dict[str, Any]) -> None:
         """Logs the durations of the phases of a period and appends them to
         `PERIOD_TIMINGS_FILE`."""
@@ -149,8 +169,8 @@ class TunaEvolveLauncher:
             ) + ")"
         logger.info(f"Period {timings['period']} durations: {summary}")
         try:
-            self.base_output_dir.mkdir(parents=True, exist_ok=True)
-            with open(self.base_output_dir / PERIOD_TIMINGS_FILE, "a") as file:
+            self._timings_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self._timings_path, "a") as file:
                 file.write(json.dumps(timings) + "\n")
         except OSError as error:
             logger.warning(f"Could not save the durations of period {timings['period']}: {error}")
@@ -206,7 +226,31 @@ class TunaEvolveLauncher:
                 f"them: move or delete them, or set a different base_output_dir. Exiting..."
             )
             return False
+        if self.log_dir is not None:
+            existing_logs = sorted(
+                path.parent for path in self.log_dir.glob(f"period_*/{PREFERENCE_PAIRS_FILE}")
+            )
+            if existing_logs:
+                logger.error(
+                    f"Found the logs of {len(existing_logs)} training period(s) in {self.log_dir} "
+                    f"(e.g. {existing_logs[0]}), which this run would overwrite: move or delete them, "
+                    f"or set a different log_dir. Exiting..."
+                )
+                return False
         return True
+
+    @property
+    def _timings_path(self) -> pathlib.Path:
+        return (self.log_dir or self.base_output_dir) / PERIOD_TIMINGS_FILE
+
+    def _training_log_dir(self, period_index: int) -> Optional[str]:
+        """The folder of the records of the training that produces the model of
+        period `period_index`, e.g. `<log_dir>/period_03` (named like the
+        folders of the vLLM logs, where `period_03` serves that model); `None`
+        to keep them in its checkpoints folder."""
+        if self.log_dir is None:
+            return None
+        return str(self.log_dir / self._period_name(period_index))
 
     def _period_name(self, period_index: int) -> str:
         """The name of the period in folder names, e.g. "period_03"."""

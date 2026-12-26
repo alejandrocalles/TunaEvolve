@@ -15,6 +15,46 @@ def to_plain(value: Any) -> Any:
     return value
 
 
+# the spellings of booleans in `fsdp_config` (`accelerate.utils.str_to_bool`, which transformers uses)
+_TRUE_STRINGS = ("y", "yes", "t", "true", "on", "1")
+_FALSE_STRINGS = ("n", "no", "f", "false", "off", "0")
+
+
+def _fsdp_flag(fsdp_config: Mapping, name: str) -> bool:
+    """The value of a boolean option of `fsdp_config`, like transformers reads
+    it: with or without the `fsdp_` prefix, and as a bool or a string."""
+    for key in (name, f"fsdp_{name}"):
+        if key in fsdp_config:
+            value = str(fsdp_config[key]).lower()
+            if value in _TRUE_STRINGS:
+                return True
+            if value not in _FALSE_STRINGS:
+                raise ValueError(f"fsdp_config.{key} must be a boolean, got {fsdp_config[key]!r}")
+    return False
+
+
+def check_fsdp_config(fsdp_config: Mapping, lora_enabled: bool) -> None:
+    """Rejects options of FSDP that would make training silently wrong.
+
+    With `cpu_ram_efficient_loading`, transformers loads the weights in the
+    first process only and fills those of the other processes with zeros.
+    Accelerate then sends the weights of the first process to the others for
+    the trained model, but not for the separate reference model of full
+    fine-tuning (TRL shards it with its own `prepare_fsdp`): every process but
+    the first would compute the DPO loss against a reference model of zeros.
+    With LoRA, the reference is the trained model without its adapters.
+
+    Raises:
+        ValueError: An option is set that doesn't work with this configuration.
+    """
+    if not lora_enabled and _fsdp_flag(fsdp_config, "cpu_ram_efficient_loading"):
+        raise ValueError(
+            "fsdp_config.cpu_ram_efficient_loading is not supported without LoRA: the reference model "
+            "of DPO would only be loaded in the first process (the others would use zeros). Remove it, "
+            "or enable LoRA"
+        )
+
+
 @dataclasses.dataclass
 class HardwareConfig:
     """Precision and memory settings of training.
@@ -30,20 +70,13 @@ class HardwareConfig:
             training (roughly 20-30%). With FSDP, FSDP's activation
             checkpointing is used instead.
         attn_implementation:
-            The attention implementation of the trained model, e.g. "sdpa",
-            "eager" or a Hub kernel such as "kernels-community/flash-attn2";
-            the model's default if unset.
-        use_kernels:
-            Replace some layers of the model with the optimized kernels of the
-            Hugging Face Hub (`kernels` package), which are downloaded
-            prebuilt. Experimental: kernels may not exist for the installed
-            PyTorch and CUDA versions.
+            The attention implementation of the trained model, e.g. "sdpa" or
+            "eager"; the model's default if unset.
     """
     fp16: bool = True
     bf16: bool = False
     gradient_checkpointing: bool = False
     attn_implementation: Optional[str] = None
-    use_kernels: bool = False
 
 @dataclasses.dataclass
 class LoRAConfig:
@@ -152,7 +185,8 @@ class DistributedConfig:
               state. For models that don't fit on one GPU, or full fine-tuning.
             - "auto": "none" with a single GPU; with several, "fsdp" for full
               fine-tuning (no LoRA) and with LoRA for models whose weights take
-              more than half the memory of a GPU, otherwise "ddp".
+              more than half the memory of a GPU (in the dtype they are loaded
+              in for training: float32 with neither bf16 nor fp16), otherwise "ddp".
         num_processes:
             The number of GPUs (one process each) for "ddp" and "fsdp": an
             integer, or "auto" for all the visible GPUs (see
@@ -168,8 +202,9 @@ class DistributedConfig:
         fsdp_config:
             Options of FSDP, passed to the `fsdp_config` argument of
             `transformers.TrainingArguments` and taking precedence over the
-            defaults (FSDP2, full state dict, ...), e.g.
-            `{cpu_offload: true}` or `{cpu_ram_efficient_loading: true}`.
+            defaults (FSDP2, full state dict, ...), e.g. `{cpu_offload: true}`.
+            `cpu_ram_efficient_loading` is refused without LoRA (see
+            `check_fsdp_config`).
     """
     strategy: Literal["auto", "none", "ddp", "fsdp"] = "auto"
     num_processes: Union[int, str] = "auto"
@@ -189,11 +224,40 @@ class DistributedConfig:
         if not isinstance(self.fsdp_config, dict):
             raise ValueError(f"fsdp_config must be a mapping, got {self.fsdp_config!r}")
 
+
+def weights_dtype(hardware_config: HardwareConfig, lora_config: LoRAConfig) -> str:
+    """The dtype the weights of the model are loaded in for training.
+
+    The `fp16`/`bf16` flags of the trainer only enable mixed precision
+    (autocast); they don't change the dtype of the weights, which TRL loads
+    in float32 by default.
+    """
+    if hardware_config.bf16:
+        return "bfloat16"
+    if hardware_config.fp16 and lora_config.enabled:
+        # the base weights are frozen and PEFT keeps the adapters in float32
+        return "float16"
+    # fp16 mixed precision needs float32 trainable weights (the gradient
+    # scaler refuses to unscale float16 gradients)
+    return "float32"
+
 @dataclasses.dataclass
 class DPOTrainingConfig:
     """Configuration of the training periods.
 
     Attributes:
+        base_output_dir:
+            The folder of the checkpoints: the trained models, LoRA adapters,
+            epoch checkpoints and the inputs of the training processes.
+        log_dir:
+            The folder of the records of training, which are small and can be
+            kept apart from the checkpoints (e.g. on another filesystem): the
+            durations of every period (`period_timings.jsonl`), and in a
+            folder per training period (`period_NN`, the training of the model
+            of `checkpoints_for_period_NN`) its preference pairs, the metrics
+            and arguments of training, and with several processes their
+            output and specification. If unset, they are kept with the
+            checkpoints (`base_output_dir` and each `checkpoints_for_period_NN`).
         save_epoch_checkpoints:
             Save a checkpoint of the model (without the optimizer state:
             resuming is not supported) at the end of every epoch, besides the
@@ -202,6 +266,7 @@ class DPOTrainingConfig:
     """
     model_id: str
     base_output_dir: str
+    log_dir: Optional[str] = None
     logging_steps: int = 10
     save_epoch_checkpoints: bool = True
 
@@ -210,3 +275,7 @@ class DPOTrainingConfig:
     hyperparameters: DPOHyperparameters = dataclasses.field(default_factory=DPOHyperparameters)
     lora: LoRAConfig = dataclasses.field(default_factory=LoRAConfig)
     distributed: DistributedConfig = dataclasses.field(default_factory=DistributedConfig)
+
+    def __post_init__(self):
+        # at start-up rather than at the first training period
+        check_fsdp_config(self.distributed.fsdp_config, lora_enabled=self.lora.enabled)

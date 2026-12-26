@@ -318,7 +318,9 @@ def main() -> None:
     for period in range(1, args.periods + 1):
         checkpoints_dir = checkpoints_root / f"period_{period}"
         save_dir = checkpoints_dir / "latest"
-        logger.info(f"Training period {period}: {model_dir} -> {save_dir}")
+        # the records of training stay with the outputs, even when the checkpoints are elsewhere
+        log_dir = output_dir / "training_logs" / f"period_{period}"
+        logger.info(f"Training period {period}: {model_dir} -> {save_dir} (logs: {log_dir})")
         start = time.time()
         plan, timings = run_dpo_training(
             dataset=dataset,
@@ -326,6 +328,7 @@ def main() -> None:
             checkpoints_dir=str(checkpoints_dir),
             save_dir=str(save_dir),
             training_config=training_config,
+            log_dir=str(log_dir),
         )
         elapsed = time.time() - start
         timings_per_period.append({"period": period, "strategy": plan.strategy, "total_s": elapsed, **timings})
@@ -333,7 +336,16 @@ def main() -> None:
             f"Period {period} took {elapsed:.0f}s with {plan.describe()}; phases: "
             + ", ".join(f"{name} {value:.0f}s" for name, value in timings.items())
         )
-        log_training_metrics(checkpoints_dir)
+        log_training_metrics(log_dir)
+        records = {"trainer_state.json", "training_args.json", "preference_pairs.jsonl"}
+        if plan.strategy != "none":
+            records |= {"dpo_worker.log", "spec.json"}
+        present = {path.name for path in log_dir.iterdir()} if log_dir.is_dir() else set()
+        checks.check(
+            f"period {period}: the records of training are in the logs folder",
+            records <= present,
+            f"missing: {sorted(records - present)}",
+        )
 
         if args.distributed != "auto":
             checks.check(
@@ -390,15 +402,11 @@ def main() -> None:
     checks.finish()
 
 
-def log_training_metrics(checkpoints_dir: Path) -> None:
+def log_training_metrics(log_dir: Path) -> None:
     """Logs the first and last training metrics from the trainer state."""
-    states = [checkpoints_dir / "trainer_state.json"]
+    states = [log_dir / "trainer_state.json"]
     if not states[0].exists():
-        states = sorted(
-            checkpoints_dir.glob("checkpoint-*/trainer_state.json"), key=lambda p: int(p.parent.name.split("-")[1])
-        )
-    if not states:
-        logger.warning(f"No trainer state found in {checkpoints_dir}")
+        logger.warning(f"No trainer state found in {log_dir}")
         return
     history = [entry for entry in json.loads(states[-1].read_text())["log_history"] if "loss" in entry]
     keys = ["loss", "rewards/margins", "rewards/accuracies"]

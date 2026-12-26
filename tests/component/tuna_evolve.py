@@ -238,6 +238,8 @@ def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: 
     training_config = DPOTrainingConfig(
         model_id=args.model,
         base_output_dir=str(checkpoints_dir),
+        # the records of training stay with the outputs, even when the checkpoints are elsewhere
+        log_dir=str(output_dir / "training_logs"),
         logging_steps=1,
         evotune=EvoTuneConfig(training_enabled=True, num_generations_per_period=args.generations_per_period),
         hardware=HardwareConfig(
@@ -357,7 +359,7 @@ def main() -> None:
 
     from shinka.train.launcher import PERIOD_TIMINGS_FILE
 
-    timings_path = checkpoints_dir / PERIOD_TIMINGS_FILE
+    timings_path = output_dir / "training_logs" / PERIOD_TIMINGS_FILE
     period_timings = (
         [json.loads(line) for line in timings_path.read_text().splitlines()] if timings_path.exists() else []
     )
@@ -380,6 +382,15 @@ def main() -> None:
             strategies == [args.distributed],
             f"strategies: {strategies}",
         )
+
+    training_logs = sorted(path.name for path in (output_dir / "training_logs").glob("period_*"))
+    expected_logs = [launcher._period_name(i) for i in range(1, expected_trainings + 1)]
+    checks.check(
+        "the records of every training period are in training_logs/",
+        training_logs == expected_logs
+        and all((output_dir / "training_logs" / name / "trainer_state.json").exists() for name in training_logs),
+        f"folders: {training_logs}, expected {expected_logs}",
+    )
 
     checks.check(
         "the launcher refuses to reuse this checkpoint folder",

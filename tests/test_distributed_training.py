@@ -1,6 +1,7 @@
 """Unit tests of the planning and launching of training with several GPUs
 (no training: see test_dpo_training.py)."""
 import json
+import math
 import pathlib
 import sys
 
@@ -159,10 +160,15 @@ def test_auto_with_a_single_process_trains_in_this_process():
     assert plan(num_processes=1).strategy == "none"
 
 
-def test_auto_uses_at_most_the_visible_gpus():
-    # auto chooses among the visible GPUs, then the count is checked like for an explicit strategy
-    with pytest.raises(ValueError, match="only 4 GPU"):
-        plan(num_processes=8)
+@pytest.mark.parametrize("strategy", ["auto", "ddp", "fsdp"])
+@pytest.mark.parametrize("gpus", [(), (80 * GIB,), (80 * GIB,) * 4])
+def test_more_processes_than_gpus_are_refused(strategy, gpus):
+    with pytest.raises(ValueError, match=f"only {len(gpus)} GPU"):
+        plan(strategy=strategy, num_processes=8, gpus=gpus)
+
+
+def test_strategy_none_ignores_num_processes():
+    assert plan(strategy="none", num_processes=8, gpus=(80 * GIB,)).num_processes == 1
 
 
 def test_explicit_strategies_are_used():
@@ -188,13 +194,68 @@ def test_plan_description_names_the_strategy_and_batches():
     assert "strategy=ddp" in description and "pairs per update=8" in description
 
 
-def test_weights_size(tmp_path):
+def write_safetensors_header(path, tensors):
+    """Writes a safetensors file with only a header, declaring tensors of the
+    given dtypes and shapes: enough for `weights_size`, which reads no weights."""
+    import struct
+
+    header, offset = {"__metadata__": {"format": "pt"}}, 0
+    for name, (dtype, shape) in tensors.items():
+        size = math.prod(shape) * distributed.SAFETENSORS_DTYPE_SIZES[dtype]
+        header[name] = {"dtype": dtype, "shape": list(shape), "data_offsets": [offset, offset + size]}
+        offset += size
+    data = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(data)) + data)
+
+
+def test_weights_size_counts_the_elements_of_real_safetensors_files(tmp_path):
+    import torch
+    from safetensors.torch import save_file
+
+    save_file({"a": torch.zeros(100, 10, dtype=torch.bfloat16)}, str(tmp_path / "model-00001.safetensors"))
+    save_file({"b": torch.zeros(500, dtype=torch.float32)}, str(tmp_path / "model-00002.safetensors"))
+    (tmp_path / "config.json").write_text("{}")
+    assert weights_size(tmp_path) == 1000 * 2 + 500 * 4
+    assert weights_size(tmp_path, dtype="bfloat16") == 1500 * 2
+    assert weights_size(tmp_path, dtype="float32") == 1500 * 4
+
+
+def test_weights_size_without_weights(tmp_path):
     assert weights_size(tmp_path / "missing") is None
     assert weights_size(tmp_path) is None
-    (tmp_path / "model-00001.safetensors").write_bytes(b"x" * 10)
-    (tmp_path / "model-00002.safetensors").write_bytes(b"x" * 5)
-    (tmp_path / "config.json").write_text("{}")
-    assert weights_size(tmp_path) == 15
+
+
+def test_weights_size_falls_back_to_the_file_sizes(tmp_path):
+    (tmp_path / "pytorch_model.bin").write_bytes(b"x" * 10)
+    assert weights_size(tmp_path, dtype="float32") == 10
+    (tmp_path / "model.safetensors").write_bytes(b"not a safetensors file")
+    assert weights_size(tmp_path, dtype="float32") == len(b"not a safetensors file")
+
+
+def test_auto_counts_the_dtype_the_weights_are_loaded_in(tmp_path):
+    from shinka.train.configuration import weights_dtype
+
+    # a 22.7 GiB bf16 checkpoint, trained with LoRA on 48 GiB GPUs
+    elements = int(22.7 * GIB / 2)
+    write_safetensors_header(tmp_path / "model.safetensors", {"weight": ("BF16", (elements,))})
+    lora = LoRAConfig(enabled=True)
+    for precision, expected in [({"bf16": True, "fp16": False}, "ddp"), ({"bf16": False, "fp16": False}, "fsdp")]:
+        dtype = weights_dtype(HardwareConfig(**precision), lora)
+        result = plan(gpus=(48 * GIB,) * 4, lora=True, weights=weights_size(tmp_path, dtype=dtype))
+        assert result.strategy == expected, (precision, result.describe())
+
+
+@pytest.mark.parametrize("bf16, fp16, lora, expected", [
+    (True, False, True, "bfloat16"),
+    (True, False, False, "bfloat16"),
+    (False, True, True, "float16"),
+    (False, True, False, "float32"),
+    (False, False, True, "float32"),
+])
+def test_weights_dtype(bf16, fp16, lora, expected):
+    from shinka.train.configuration import weights_dtype
+
+    assert weights_dtype(HardwareConfig(bf16=bf16, fp16=fp16), LoRAConfig(enabled=lora)) == expected
 
 
 def test_visible_gpu_memory_without_gpus(monkeypatch):
@@ -286,6 +347,58 @@ def test_run_worker_reports_failures_with_the_last_lines(tmp_path):
     assert len(log.read_text().splitlines()) == 100
 
 
+TORCHRUN_SUMMARY = [
+    "[rank0]: Traceback (most recent call last):\n",
+    "[rank0]: OSError: no model here\n",
+    "Traceback (most recent call last):\n",
+    *[f"  torchrun frame {i}\n" for i in range(30)],
+    "torch.distributed.elastic.multiprocessing.errors.ChildFailedError:\n",
+    "============================================================\n",
+    "shinka.train.worker FAILED\n",
+    "Failures:\n",
+    "[1]:\n",
+    "  rank      : 1 (local_rank: 1)\n",
+    "  traceback : Traceback (most recent call last):\n",
+    "  OSError: no model here\n",
+    "------------------------------------------------------------\n",
+    "Root Cause (first observed failure):\n",
+    "[0]:\n",
+    "  rank      : 0 (local_rank: 0)\n",
+    "  traceback : Traceback (most recent call last):\n",
+    "    File \"dpo.py\", line 1, in train_dpo_distributed\n",
+    "  OSError: no model here\n",
+    "============================================================\n",
+]
+
+
+def test_failure_excerpt_quotes_the_root_cause():
+    from shinka.train.distributed import failure_excerpt
+
+    excerpt = failure_excerpt(TORCHRUN_SUMMARY)
+    assert excerpt.startswith("Root Cause (first observed failure):")
+    assert "rank      : 0" in excerpt and "OSError: no model here" in excerpt
+    assert "torchrun frame" not in excerpt
+
+
+def test_failure_excerpt_shortens_long_tracebacks():
+    from shinka.train.distributed import FAILURE_EXCERPT_LINES, failure_excerpt
+
+    frames = [f"    frame {i}\n" for i in range(500)]
+    lines = ["Root Cause (first observed failure):\n", "  rank      : 0\n", *frames, "  OSError: no model here\n"]
+    excerpt = failure_excerpt(lines).splitlines()
+    assert len(excerpt) == FAILURE_EXCERPT_LINES + 1
+    assert excerpt[0].startswith("Root Cause") and excerpt[1] == "  rank      : 0"
+    assert excerpt[-1] == "  OSError: no model here"
+    assert any("lines ...]" in line for line in excerpt)
+
+
+def test_failure_excerpt_without_a_summary_quotes_the_last_lines():
+    from shinka.train.distributed import FAILURE_TAIL_LINES, failure_excerpt
+
+    lines = [f"line {i}\n" for i in range(100)]
+    assert failure_excerpt(lines) == "".join(lines[-FAILURE_TAIL_LINES:])
+
+
 def test_run_dpo_training_starts_the_worker_with_the_plan(tmp_path, monkeypatch, tiny_preference_dataset):
     from shinka.train.configuration import DPOTrainingConfig
 
@@ -345,6 +458,26 @@ def training_args(tmp_path, strategy="none", lora=True, hardware=None, fsdp_conf
     )
 
 
+def test_use_cpu_reaches_training_in_this_process(tmp_path, monkeypatch, tiny_preference_dataset):
+    from shinka.train import dpo
+    from shinka.train.configuration import DPOTrainingConfig
+
+    calls = []
+    monkeypatch.setattr(dpo, "launch_dpo", lambda **kwargs: calls.append(kwargs) or {})
+    config = DPOTrainingConfig(model_id="model", base_output_dir=str(tmp_path))
+    plan, _ = distributed.run_dpo_training(
+        dataset=tiny_preference_dataset,
+        model_dir=str(tmp_path / "model"),
+        checkpoints_dir=str(tmp_path / "checkpoints"),
+        save_dir=str(tmp_path / "checkpoints" / "latest"),
+        training_config=config,
+        gpu_memory=[80 * GIB],
+        use_cpu=True,
+    )
+    assert plan.strategy == "none"
+    assert calls[0]["use_cpu"] is True
+
+
 def test_training_args_in_a_single_process(tmp_path):
     args = training_args(tmp_path, batch_size=3, gradient_accumulation_steps=5, precompute_ref_log_probs=True)
     assert (args.per_device_train_batch_size, args.gradient_accumulation_steps) == (3, 5)
@@ -355,9 +488,9 @@ def test_training_args_in_a_single_process(tmp_path):
 
 
 def test_training_args_pass_the_model_options(tmp_path):
-    hardware = HardwareConfig(fp16=False, bf16=True, attn_implementation="sdpa", use_kernels=True)
+    hardware = HardwareConfig(fp16=False, bf16=True, attn_implementation="sdpa")
     args = training_args(tmp_path, hardware=hardware)
-    assert args.model_init_kwargs == {"dtype": "bfloat16", "attn_implementation": "sdpa", "use_kernels": True}
+    assert args.model_init_kwargs == {"dtype": "bfloat16", "attn_implementation": "sdpa"}
 
 
 def test_training_args_without_epoch_checkpoints(tmp_path):
@@ -410,3 +543,67 @@ def test_worker_env_shares_the_cpus(monkeypatch):
     assert worker_env(32)["OMP_NUM_THREADS"] == "1"
     monkeypatch.setenv("OMP_NUM_THREADS", "2")
     assert worker_env(4)["OMP_NUM_THREADS"] == "2"
+
+
+
+# ==============================================================================
+#       FSDP options that make training silently wrong
+# ==============================================================================
+
+@pytest.mark.parametrize("fsdp_config", [
+    {"cpu_ram_efficient_loading": True},
+    {"cpu_ram_efficient_loading": "true"},
+    {"cpu_ram_efficient_loading": "1"},
+    {"fsdp_cpu_ram_efficient_loading": "yes"},
+])
+def test_cpu_ram_efficient_loading_is_refused_without_lora(tmp_path, fsdp_config):
+    from shinka.train.configuration import DPOTrainingConfig
+
+    with pytest.raises(ValueError, match="cpu_ram_efficient_loading is not supported without LoRA"):
+        DPOTrainingConfig(
+            model_id="model",
+            base_output_dir=str(tmp_path),
+            lora=LoRAConfig(enabled=False),
+            distributed=DistributedConfig(fsdp_config=fsdp_config),
+        )
+    with pytest.raises(ValueError, match="not supported without LoRA"):
+        training_args(tmp_path, strategy="fsdp", lora=False, fsdp_config=fsdp_config)
+
+
+@pytest.mark.parametrize("lora, fsdp_config", [
+    (True, {"cpu_ram_efficient_loading": True}),
+    (False, {"cpu_ram_efficient_loading": False}),
+    (False, {"cpu_ram_efficient_loading": "false"}),
+    (False, {"cpu_offload": True}),
+])
+def test_other_fsdp_options_are_accepted(tmp_path, lora, fsdp_config):
+    from shinka.train.configuration import DPOTrainingConfig
+
+    DPOTrainingConfig(
+        model_id="model",
+        base_output_dir=str(tmp_path),
+        lora=LoRAConfig(enabled=lora),
+        distributed=DistributedConfig(fsdp_config=fsdp_config),
+    )
+    training_args(tmp_path, strategy="fsdp", lora=lora, fsdp_config=fsdp_config)
+
+
+def test_fsdp_flags_must_be_booleans():
+    from shinka.train.configuration import check_fsdp_config
+
+    with pytest.raises(ValueError, match="must be a boolean"):
+        check_fsdp_config({"cpu_ram_efficient_loading": "maybe"}, lora_enabled=False)
+
+
+def test_cpu_ram_efficient_loading_is_refused_from_hydra():
+    import hydra
+    from hydra import compose, initialize_config_dir
+
+    configs = pathlib.Path(__file__).resolve().parents[1] / "configs"
+    with initialize_config_dir(config_dir=str(configs), version_base=None):
+        cfg = compose(config_name="tuna_config", overrides=[
+            "training_config.lora.enabled=false",
+            "+training_config.distributed.fsdp_config.cpu_ram_efficient_loading=true",
+        ])
+    with pytest.raises(Exception, match="not supported without LoRA"):
+        hydra.utils.instantiate(cfg.training_config)

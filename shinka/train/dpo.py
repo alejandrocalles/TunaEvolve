@@ -12,7 +12,7 @@ import torch
 from transformers import AutoProcessor
 from trl.trainer.dpo_config import DPOConfig
 from trl.trainer.dpo_trainer import DPOTrainer
-from .configuration import DPOHyperparameters, HardwareConfig, LoRAConfig
+from .configuration import DPOHyperparameters, HardwareConfig, LoRAConfig, check_fsdp_config, weights_dtype
 
 logger = logging.getLogger(__name__)
 
@@ -27,30 +27,22 @@ DEFAULT_FSDP_CONFIG: Dict[str, Any] = {
     "reshard_after_forward": True,
 }
 
-# the name of the trainer state saved at the end of training, in the checkpoints folder
+# the records of a training period, in its logs folder (by default, its checkpoints folder):
+# the metrics of every logged step (the trainer state, saved at the end of training)
 TRAINER_STATE_FILE = "trainer_state.json"
+# every argument of the trainer, readable (the checkpoints only hold a pickle, `training_args.bin`)
+TRAINING_ARGS_FILE = "training_args.json"
 
 
 def _weights_dtype(hardware_config: HardwareConfig, lora_config: LoRAConfig) -> str:
-    """The dtype to load the model weights in.
-
-    The `fp16`/`bf16` flags of the trainer only enable mixed precision
-    (autocast); they don't change the dtype of the weights, which TRL loads
-    in float32 by default.
-    """
-    if hardware_config.bf16:
-        return "bfloat16"
-    if hardware_config.fp16:
-        if lora_config.enabled:
-            # the base weights are frozen and PEFT keeps the adapters in float32
-            return "float16"
-        # fp16 mixed precision needs float32 trainable weights (the gradient
-        # scaler refuses to unscale float16 gradients)
+    """The dtype to load the model weights in (see `weights_dtype`)."""
+    dtype = weights_dtype(hardware_config, lora_config)
+    if hardware_config.fp16 and not hardware_config.bf16 and not lora_config.enabled:
         logger.warning(
             "fp16 without LoRA: loading the weights in float32 for mixed precision training; "
             "consider bf16 to halve the memory used by the weights"
         )
-    return "float32"
+    return dtype
 
 
 def _model_init_kwargs(hardware_config: HardwareConfig, lora_config: LoRAConfig) -> Dict[str, Any]:
@@ -59,8 +51,6 @@ def _model_init_kwargs(hardware_config: HardwareConfig, lora_config: LoRAConfig)
     kwargs: Dict[str, Any] = {"dtype": _weights_dtype(hardware_config, lora_config)}
     if hardware_config.attn_implementation is not None:
         kwargs["attn_implementation"] = hardware_config.attn_implementation
-    if hardware_config.use_kernels:
-        kwargs["use_kernels"] = True
     return kwargs
 
 
@@ -106,6 +96,7 @@ def build_training_args(
     gradient_checkpointing = hardware_config.gradient_checkpointing
     distributed_kwargs: Dict[str, Any] = {}
     if strategy == "fsdp":
+        check_fsdp_config(fsdp_config or {}, lora_enabled=lora_config.enabled)
         options = dict(DEFAULT_FSDP_CONFIG)
         if gradient_checkpointing:
             # FSDP's own activation checkpointing avoids the redundant all-gather
@@ -150,6 +141,18 @@ def build_training_args(
     )
 
 
+def _save_training_args(log_dir: str, training_args: DPOConfig) -> None:
+    path = pathlib.Path(log_dir) / TRAINING_ARGS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(training_args.to_json_string())
+
+
+def _save_trainer_state(log_dir: str, trainer: DPOTrainer) -> None:
+    path = pathlib.Path(log_dir) / TRAINER_STATE_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trainer.state.save_to_json(str(path))
+
+
 def _is_main_process() -> bool:
     """Whether this is the main training process (`torchrun` sets `RANK`)."""
     return os.environ.get("RANK", "0") == "0"
@@ -180,6 +183,8 @@ def launch_dpo(
         lora_config: LoRAConfig,
         logging_steps: int,
         save_epoch_checkpoints: bool = True,
+        use_cpu: bool = False,
+        log_dir: Optional[str] = None,
     ) -> Dict[str, float]:
     """
     Trains a model using Direct Preference Optimization (DPO) based on the
@@ -212,6 +217,11 @@ def launch_dpo(
             See `DPOConfig` documentation for the parameter of the same name.
         save_epoch_checkpoints:
             Save a checkpoint at the end of every epoch.
+        use_cpu:
+            Train on the CPU even if a GPU is available, e.g. in tests.
+        log_dir:
+            The folder for the records of training (`TRAINER_STATE_FILE`,
+            `TRAINING_ARGS_FILE`); `checkpoints_dir` if unset.
 
     Returns:
         The duration of each phase of training, in seconds.
@@ -230,7 +240,10 @@ def launch_dpo(
         lora_config=lora_config,
         logging_steps=logging_steps,
         save_epoch_checkpoints=save_epoch_checkpoints,
+        use_cpu=use_cpu,
     )
+    log_dir = log_dir or checkpoints_dir
+    _save_training_args(log_dir, training_args)
 
     trainer = DPOTrainer(
         model=model_dir,
@@ -246,7 +259,7 @@ def launch_dpo(
     start = time.perf_counter()
     trainer.train()
     timings["train_s"] = time.perf_counter() - start
-    trainer.state.save_to_json(str(pathlib.Path(checkpoints_dir) / TRAINER_STATE_FILE))
+    _save_trainer_state(log_dir, trainer)
 
     logger.info(f"Saving model to {save_dir}...")
     start = time.perf_counter()
@@ -286,6 +299,7 @@ def train_dpo_distributed(
         fsdp_config: Optional[Dict[str, Any]] = None,
         save_epoch_checkpoints: bool = True,
         use_cpu: bool = False,
+        log_dir: Optional[str] = None,
     ) -> Optional[Dict[str, float]]:
     """Trains a model with DPO in one of the processes launched by `torchrun`
     (see `shinka.train.worker`), like `launch_dpo` does in a single process.
@@ -303,6 +317,9 @@ def train_dpo_distributed(
             "ddp" or "fsdp", see `DistributedConfig`.
         per_device_batch_size, gradient_accumulation_steps:
             The batch size of each process and the number of accumulation steps.
+        log_dir:
+            The folder for the records of training, written by the main
+            process; `checkpoints_dir` if unset.
         Other arguments: see `launch_dpo` and `build_training_args`.
 
     Returns:
@@ -328,7 +345,9 @@ def train_dpo_distributed(
         use_cpu=use_cpu,
     )
     is_main_process = training_args.distributed_state.is_main_process
+    log_dir = log_dir or checkpoints_dir
     if is_main_process:
+        _save_training_args(log_dir, training_args)
         _log_dataset_size(dataset)
         logger.info(
             f"DPO training with {strategy.upper()} on {training_args.world_size} process(es): "
@@ -362,7 +381,7 @@ def train_dpo_distributed(
     # collective under FSDP: every process takes part in gathering the weights
     trainer.save_model(save_dir if saves_final_model else str(trained_dir))
     if is_main_process:
-        trainer.state.save_to_json(str(pathlib.Path(checkpoints_dir) / TRAINER_STATE_FILE))
+        _save_trainer_state(log_dir, trainer)
     trainer.accelerator.wait_for_everyone()
     timings["save_s"] = time.perf_counter() - start
 

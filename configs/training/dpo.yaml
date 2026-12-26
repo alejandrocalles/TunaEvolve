@@ -2,6 +2,7 @@ training_config:
   _target_: shinka.train.configuration.DPOTrainingConfig
   model_id: "google/gemma-3-12b-it"
   base_output_dir: ${output_dir}/dpo_checkpoints
+  log_dir: ${output_dir}/training_logs
   logging_steps: 10
   save_epoch_checkpoints: true
 

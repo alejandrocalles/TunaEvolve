@@ -18,8 +18,8 @@ from shinka.train.configuration import (
     HardwareConfig,
     LoRAConfig,
 )
-from shinka.train.distributed import INPUTS_DIR, LOG_FILE, run_dpo_training
-from shinka.train.dpo import TRAINER_STATE_FILE
+from shinka.train.distributed import INPUTS_DIR, LOG_FILE, PREFERENCE_PAIRS_FILE, SPEC_FILE, run_dpo_training
+from shinka.train.dpo import TRAINER_STATE_FILE, TRAINING_ARGS_FILE
 
 
 def training_config(tmp_path, strategy, lora=True, precompute=True, save_epoch_checkpoints=False, **distributed):
@@ -52,7 +52,7 @@ def q_proj_weight(model_dir):
         return f.get_tensor("model.layers.0.self_attn.q_proj.weight")
 
 
-def train(tmp_path, model_dir, dataset, config, num_processes):
+def train(tmp_path, model_dir, dataset, config, num_processes, log_dir=None):
     checkpoints_dir = tmp_path / "checkpoints_for_period_1"
     save_dir = checkpoints_dir / "latest"
     plan, timings = run_dpo_training(
@@ -63,6 +63,7 @@ def train(tmp_path, model_dir, dataset, config, num_processes):
         training_config=config,
         gpu_memory=[0] * num_processes,
         use_cpu=True,
+        log_dir=None if log_dir is None else str(log_dir),
     )
     return plan, timings, checkpoints_dir, save_dir
 
@@ -137,5 +138,33 @@ def test_failing_training_raises(tmp_path, tiny_model_dir, tiny_preference_datas
     from shinka.train.distributed import DistributedTrainingError
 
     config = training_config(tmp_path, strategy="ddp")
-    with pytest.raises(DistributedTrainingError, match="exited with code"):
+    with pytest.raises(DistributedTrainingError, match="exited with code") as error:
         train(tmp_path, tmp_path / "no_model_here", tiny_preference_dataset, config, 2)
+    # the cause, from the root cause section of torchrun's summary (see `shinka.train.worker`)
+    message = str(error.value)
+    assert "Root Cause" in message
+    assert "OSError" in message and "no_model_here" in message
+
+
+@pytest.mark.parametrize("strategy, processes", [("none", 0), ("ddp", 2)])
+def test_records_go_to_the_log_dir(tmp_path, tiny_model_dir, tiny_preference_dataset, strategy, processes):
+    log_dir = tmp_path / "outputs" / "training_logs" / "period_1"
+    config = training_config(tmp_path, strategy=strategy)
+    plan, _, checkpoints_dir, save_dir = train(
+        tmp_path, tiny_model_dir, tiny_preference_dataset, config, processes, log_dir=log_dir
+    )
+    assert plan.strategy == strategy
+    assert_full_model_saved(save_dir, tiny_model_dir)
+
+    records = {TRAINER_STATE_FILE, TRAINING_ARGS_FILE, PREFERENCE_PAIRS_FILE}
+    if strategy != "none":
+        records |= {LOG_FILE, SPEC_FILE}
+    assert {path.name for path in log_dir.iterdir()} == records
+    # nothing of them is left with the checkpoints (the specification the processes read stays)
+    assert not records & {path.name for path in checkpoints_dir.iterdir()}
+
+    assert_trainer_state_saved(log_dir, updates=4)
+    arguments = json.loads((log_dir / TRAINING_ARGS_FILE).read_text())
+    assert arguments["beta"] == 0.1 and arguments["output_dir"] == str(checkpoints_dir)
+    pairs = [json.loads(line) for line in (log_dir / PREFERENCE_PAIRS_FILE).read_text().splitlines()]
+    assert pairs == tiny_preference_dataset.to_list()
