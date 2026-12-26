@@ -155,6 +155,14 @@ batch (`batch_size × gradient_accumulation_steps`). Models with a large
 vocabulary (Gemma: 262K tokens) need memory for the logits of every token of
 the batch, so the batch size matters more for them.
 
+With several GPUs, leave `training_config.distributed.strategy: auto`: it
+trains with DDP (one process and a full copy of the model per GPU) with LoRA,
+and with FSDP (the model sharded across the GPUs) for full training or when
+the weights take more than half a GPU in the dtype they are trained in. Set `ddp` or `fsdp` only if the user
+asks or `auto` runs out of memory (DDP needs the whole training state to fit
+on one GPU; FSDP doesn't). `batch_size × gradient_accumulation_steps` stays
+the number of pairs per update, whatever the number of GPUs.
+
 ## Step 6: Inference (vLLM)
 
 Set these from step 1 rather than asking:
@@ -265,5 +273,6 @@ to `vllm_logs/` inside it, in a folder per evolution period with training
 | `main.py` stops before printing the configuration, with a "CUDA environment" report | A driver or GPU problem found at startup: see the report and [troubleshooting.md](./troubleshooting.md). |
 | CUDA out of memory during training | Enable LoRA, lower `batch_size` (raise `gradient_accumulation_steps`), or lower `max_length`. |
 | `Resuming training is not supported` | `base_output_dir` already has checkpoints; use a new run name. |
+| `Found the logs of ... training period(s)` | `log_dir` already has the training logs of another run; use a new run name. |
 | `KeyError: 'GEMINI_API_KEY'` (or similar) | Key missing from `.env`. |
 | 401 / gated repository on download | `HF_TOKEN` missing or the model's license not accepted. |

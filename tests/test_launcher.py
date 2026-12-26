@@ -22,17 +22,20 @@ class FakeRunner:
         self.steps = []
 
     async def start(self):
+        # like the runner, which evaluates generation 0
         self.started = True
+        self.completed_generations = 1
 
     async def run(self, num_steps):
         self.steps.append(num_steps)
         self.completed_generations += num_steps
 
 
-def make_launcher(tmp_path, runner, training_enabled, model_id="google/gemma-3-4b-it"):
+def make_launcher(tmp_path, runner, training_enabled, model_id="google/gemma-3-4b-it", log_dir=None):
     training_config = DPOTrainingConfig(
         model_id=model_id,
         base_output_dir=str(tmp_path),
+        log_dir=None if log_dir is None else str(log_dir),
         evotune=EvoTuneConfig(training_enabled=training_enabled),
     )
     return TunaEvolveLauncher(evolution_runner=runner, training_config=training_config, vllm_config=VLLMConfig())
@@ -119,3 +122,116 @@ def test_period_names_are_used_for_checkpoints_and_logs(tmp_path):
     launcher.training_config.evotune.num_generations_per_period = 2
     assert launcher._period_name(3) == "period_03"
     assert launcher._base_checkpoints_path(3).name == "checkpoints_for_period_03"
+
+
+def test_training_periods_train_the_served_model_and_record_timings(tmp_path, monkeypatch):
+    import json
+
+    from shinka.train.distributed import BatchPlan, TrainingPlan
+
+    class FakeServer:
+        def __init__(self, model_path_or_id, served_model_name, config, log_subdir=None):
+            self.model_path_or_id = model_path_or_id
+            self.base_url, self.api_key = "http://127.0.0.1:9123/v1", None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    trainings = []
+
+    def fake_training(dataset, model_dir, checkpoints_dir, save_dir, training_config, log_dir):
+        assert log_dir is None
+        trainings.append((model_dir, checkpoints_dir, save_dir))
+        plan = TrainingPlan(strategy="ddp", num_processes=2, batch=BatchPlan(2, 1, 4), reason="test")
+        return plan, {"train_s": 2.0}
+
+    monkeypatch.setattr(launcher_module, "VLLMServer", FakeServer)
+    monkeypatch.setattr(launcher_module, "set_local_vllm_server", lambda url, key: None)
+    monkeypatch.setattr(launcher_module, "build_dpo_dataset", lambda programs: ["pair"] * 3)
+    monkeypatch.setattr(launcher_module, "run_dpo_training", fake_training)
+    monkeypatch.setattr(TunaEvolveLauncher, "_copy_base_model", staticmethod(lambda model_id, destination: None))
+
+    # generation 0, then 3 evolution periods of 2 generations with 2 training periods between them
+    runner = FakeRunner(["local-google/gemma-3-4b-it"], num_generations=7)
+    runner.db = types.SimpleNamespace(get_all_programs=lambda: [])
+    launcher = make_launcher(tmp_path, runner, training_enabled=True)
+    launcher.training_config.evotune.num_generations_per_period = 2
+    # left by a previous run whose checkpoint folders were removed
+    (tmp_path / launcher_module.PERIOD_TIMINGS_FILE).write_text('{"period": 7}\n')
+    asyncio.run(launcher.launch())
+
+    assert runner.steps == [2, 2, 2]
+    assert trainings == [
+        (launcher._save_dir(0), launcher._base_checkpoints_dir(1), launcher._save_dir(1)),
+        (launcher._save_dir(1), launcher._base_checkpoints_dir(2), launcher._save_dir(2)),
+    ]
+    lines = [json.loads(line) for line in (tmp_path / launcher_module.PERIOD_TIMINGS_FILE).read_text().splitlines()]
+    assert [line["period"] for line in lines] == [0, 1, 2]
+    assert lines[0]["training_strategy"] == "ddp" and lines[0]["training_processes"] == 2
+    assert lines[0]["preference_pairs"] == 3
+    assert lines[0]["training_phases_s"] == {"train_s": 2.0}
+    assert {"vllm_startup_s", "evolution_s", "dataset_s", "training_s"} <= set(lines[0])
+    # the last evolution period isn't followed by training
+    assert "training_s" not in lines[2]
+
+
+def test_training_records_go_to_the_log_dir(tmp_path, monkeypatch):
+    import json
+
+    from shinka.train.distributed import BatchPlan, TrainingPlan
+
+    class FakeServer:
+        def __init__(self, model_path_or_id, served_model_name, config, log_subdir=None):
+            self.base_url, self.api_key = "http://127.0.0.1:9123/v1", None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    log_dirs = []
+
+    def fake_training(dataset, model_dir, checkpoints_dir, save_dir, training_config, log_dir):
+        log_dirs.append(log_dir)
+        return TrainingPlan(strategy="none", num_processes=1, batch=BatchPlan(4, 2, 8), reason="test"), {}
+
+    monkeypatch.setattr(launcher_module, "VLLMServer", FakeServer)
+    monkeypatch.setattr(launcher_module, "set_local_vllm_server", lambda url, key: None)
+    monkeypatch.setattr(launcher_module, "build_dpo_dataset", lambda programs: ["pair"])
+    monkeypatch.setattr(launcher_module, "run_dpo_training", fake_training)
+    monkeypatch.setattr(TunaEvolveLauncher, "_copy_base_model", staticmethod(lambda model_id, destination: None))
+
+    checkpoints, logs = tmp_path / "scratch" / "checkpoints", tmp_path / "outputs" / "training_logs"
+    runner = FakeRunner(["local-google/gemma-3-4b-it"], num_generations=5)
+    runner.db = types.SimpleNamespace(get_all_programs=lambda: [])
+    launcher = make_launcher(checkpoints, runner, training_enabled=True, log_dir=logs)
+    launcher.training_config.evotune.num_generations_per_period = 2
+    asyncio.run(launcher.launch())
+
+    # named like the checkpoints of the model each training produces
+    assert log_dirs == [str(logs / "period_1")]
+    assert launcher._base_checkpoints_path(1).name == "checkpoints_for_period_1"
+    lines = (logs / launcher_module.PERIOD_TIMINGS_FILE).read_text().splitlines()
+    assert [json.loads(line)["period"] for line in lines] == [0, 1]
+    assert not (checkpoints / launcher_module.PERIOD_TIMINGS_FILE).exists()
+
+
+def test_existing_training_logs_are_not_overwritten(tmp_path):
+    from shinka.train.distributed import PREFERENCE_PAIRS_FILE
+
+    logs = tmp_path / "training_logs"
+    runner = FakeRunner(["local-google/gemma-3-4b-it"])
+    launcher = make_launcher(tmp_path / "checkpoints", runner, training_enabled=True, log_dir=logs)
+    assert launcher._checkpoints_dir_is_fresh()
+    # the logs of vLLM may share the folder names: only training records count
+    (logs / "period_1").mkdir(parents=True)
+    (logs / "period_1" / "vllm.out").write_text("")
+    assert launcher._checkpoints_dir_is_fresh()
+    (logs / "period_1" / PREFERENCE_PAIRS_FILE).write_text("{}")
+    assert not launcher._checkpoints_dir_is_fresh()
+    asyncio.run(launcher.launch())
+    assert not runner.started

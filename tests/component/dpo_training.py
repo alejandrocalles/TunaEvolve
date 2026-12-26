@@ -1,19 +1,25 @@
 """Component test: DPO training on a real model.
 
 Builds a preference dataset from synthetic programs (fixtures/preferences),
-trains the model with `launch_dpo` for one or more periods (each period
-starting from the model saved by the previous one, like the launcher does),
-and checks the saved models. With --serve, the final model is also served
-with vLLM and queried through the same client code as the runner.
+trains the model like the launcher does (`run_dpo_training`) for one or more
+periods (each period starting from the model saved by the previous one), and
+checks the saved models. With --serve, the final model is also served with
+vLLM and queried through the same client code as the runner.
+
+With several GPUs, --distributed chooses how training uses them: in this
+process (none), or with one process per GPU (ddp, fsdp); auto chooses like
+the launcher does.
 
 Requirements:
-    - a GPU with enough memory for the model
+    - a GPU with enough memory for the model (or several, for ddp and fsdp)
     - access to the model weights (`hf auth login` for gated models)
 
 Usage:
     uv run tests/component/dpo_training.py --model google/gemma-3-4b-it
     uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --periods 2 --serve
     uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --no-lora
+    uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --distributed ddp
+    uv run tests/component/dpo_training.py --model google/gemma-3-12b-it --distributed fsdp --no-lora
 """
 import argparse
 import datetime
@@ -164,6 +170,37 @@ def parse_args() -> argparse.Namespace:
         help="Root folder for the checkpoints, saved to <root>/dpo_training_<timestamp>_<model> "
              "(default: the run's output folder)",
     )
+    parser.add_argument(
+        "--distributed",
+        choices=["auto", "none", "ddp", "fsdp"],
+        default="auto",
+        help="How training uses several GPUs (DistributedConfig.strategy)",
+    )
+    parser.add_argument(
+        "--num-processes",
+        type=lambda value: value if value == "auto" else int(value),
+        default="auto",
+        help="Number of GPUs for ddp and fsdp, or auto for all the visible ones",
+    )
+    parser.add_argument(
+        "--keep-global-batch-size",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="With several processes, keep batch-size * gradient-accumulation-steps pairs per update",
+    )
+    parser.add_argument(
+        "--precompute-ref",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Compute the reference log-probs once before training (precompute_ref_log_probs)",
+    )
+    parser.add_argument("--fsdp-cpu-offload", action="store_true", help="Offload FSDP's shards to the CPU")
+    parser.add_argument(
+        "--save-epoch-checkpoints",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Save a checkpoint at the end of every epoch",
+    )
     parser.add_argument("--serve", action="store_true", help="Serve the final model with vLLM and query it")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For --serve")
     parser.add_argument(
@@ -197,9 +234,15 @@ def main() -> None:
         logger.error(f"FAILED: a GPU was found, but it can't be used\n{cuda.format()}")
         sys.exit(EXIT_FAILED)
 
-    from shinka.train.configuration import DPOHyperparameters, HardwareConfig, LoRAConfig
+    from shinka.train.configuration import (
+        DPOHyperparameters,
+        DPOTrainingConfig,
+        DistributedConfig,
+        HardwareConfig,
+        LoRAConfig,
+    )
     from shinka.train.dataset import build_dpo_dataset
-    from shinka.train.dpo import launch_dpo
+    from shinka.train.distributed import run_dpo_training
 
     hyperparameters = DPOHyperparameters(
         beta=0.1,
@@ -210,6 +253,7 @@ def main() -> None:
         lr_scheduler="cosine",
         warmup_ratio=0.1,
         max_length=args.max_length,
+        precompute_ref_log_probs=args.precompute_ref,
     )
     hardware = HardwareConfig(
         fp16=args.precision == "fp16",
@@ -222,6 +266,12 @@ def main() -> None:
         alpha=32,
         dropout=0.05,
         target_modules=["q_proj", "v_proj", "k_proj", "o_proj"],
+    )
+    distributed = DistributedConfig(
+        strategy=args.distributed,
+        num_processes=args.num_processes,
+        keep_global_batch_size=args.keep_global_batch_size,
+        fsdp_config={"cpu_offload": True} if args.fsdp_cpu_offload else {},
     )
     checks = Checks(output_dir)
 
@@ -250,24 +300,68 @@ def main() -> None:
     # ==========================================================================
     checkpoints_root = create_checkpoints_dir(args.dpo_checkpoints, output_dir, args.model)
     logger.info(f"Checkpoints: {checkpoints_root}")
+    training_config = DPOTrainingConfig(
+        model_id=args.model,
+        base_output_dir=str(checkpoints_root),
+        logging_steps=1,
+        save_epoch_checkpoints=args.save_epoch_checkpoints,
+        hardware=hardware,
+        hyperparameters=hyperparameters,
+        lora=lora,
+        distributed=distributed,
+    )
+    expected_dtype = {"bf16": torch.bfloat16, "fp16": torch.float16 if args.lora else torch.float32}.get(
+        args.precision, torch.float32
+    )
+    timings_per_period = []
     model_dir = args.model
     for period in range(1, args.periods + 1):
         checkpoints_dir = checkpoints_root / f"period_{period}"
         save_dir = checkpoints_dir / "latest"
-        logger.info(f"Training period {period}: {model_dir} -> {save_dir}")
+        # the records of training stay with the outputs, even when the checkpoints are elsewhere
+        log_dir = output_dir / "training_logs" / f"period_{period}"
+        logger.info(f"Training period {period}: {model_dir} -> {save_dir} (logs: {log_dir})")
         start = time.time()
-        launch_dpo(
+        plan, timings = run_dpo_training(
             dataset=dataset,
             model_dir=str(model_dir),
             checkpoints_dir=str(checkpoints_dir),
             save_dir=str(save_dir),
-            hyperparameters=hyperparameters,
-            hardware_config=hardware,
-            lora_config=lora,
-            logging_steps=1,
+            training_config=training_config,
+            log_dir=str(log_dir),
         )
-        logger.info(f"Period {period} took {time.time() - start:.0f}s")
-        log_training_metrics(checkpoints_dir)
+        elapsed = time.time() - start
+        timings_per_period.append({"period": period, "strategy": plan.strategy, "total_s": elapsed, **timings})
+        logger.info(
+            f"Period {period} took {elapsed:.0f}s with {plan.describe()}; phases: "
+            + ", ".join(f"{name} {value:.0f}s" for name, value in timings.items())
+        )
+        log_training_metrics(log_dir)
+        records = {"trainer_state.json", "training_args.json", "preference_pairs.jsonl"}
+        if plan.strategy != "none":
+            records |= {"dpo_worker.log", "spec.json"}
+        present = {path.name for path in log_dir.iterdir()} if log_dir.is_dir() else set()
+        checks.check(
+            f"period {period}: the records of training are in the logs folder",
+            records <= present,
+            f"missing: {sorted(records - present)}",
+        )
+
+        if args.distributed != "auto":
+            checks.check(
+                f"period {period}: trained with the {args.distributed} strategy",
+                plan.strategy == args.distributed,
+                plan.describe(),
+            )
+        if plan.strategy != "none":
+            import psutil
+
+            leftovers = psutil.Process().children(recursive=True)
+            checks.check(
+                f"period {period}: the training processes exited",
+                not leftovers,
+                f"still running: {[p.pid for p in leftovers]}",
+            )
 
         files = {path.name for path in save_dir.iterdir()} if save_dir.is_dir() else set()
         checks.check(
@@ -277,6 +371,11 @@ def main() -> None:
             f"files: {sorted(files)}",
         )
         previous, current = language_model_weight(model_dir), language_model_weight(save_dir)
+        checks.check(
+            f"period {period}: the saved weights are in the training dtype",
+            current is not None and current.dtype == expected_dtype,
+            f"{None if current is None else current.dtype}, expected {expected_dtype}",
+        )
         checks.check(
             f"period {period}: the weights changed",
             previous is not None and current is not None
@@ -292,6 +391,8 @@ def main() -> None:
         )
         model_dir = save_dir
 
+    (output_dir / "timings.json").write_text(json.dumps(timings_per_period, indent=2))
+
     # ==========================================================================
     #       Serving
     # ==========================================================================
@@ -301,11 +402,11 @@ def main() -> None:
     checks.finish()
 
 
-def log_training_metrics(checkpoints_dir: Path) -> None:
+def log_training_metrics(log_dir: Path) -> None:
     """Logs the first and last training metrics from the trainer state."""
-    states = sorted(checkpoints_dir.glob("checkpoint-*/trainer_state.json"), key=lambda p: int(p.parent.name.split("-")[1]))
-    if not states:
-        logger.warning(f"No trainer state found in {checkpoints_dir}")
+    states = [log_dir / "trainer_state.json"]
+    if not states[0].exists():
+        logger.warning(f"No trainer state found in {log_dir}")
         return
     history = [entry for entry in json.loads(states[-1].read_text())["log_history"] if "loss" in entry]
     keys = ["loss", "rewards/margins", "rewards/accuracies"]

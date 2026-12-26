@@ -61,7 +61,9 @@ training_config:
   _target_: shinka.train.configuration.DPOTrainingConfig
   model_id: "google/gemma-3-12b-it"                        # the model id, should match the one in the evolution config, but without any "local-" prefix (ignored if training is disabled)
   base_output_dir: ${output_dir}/dpo_checkpoints           # the directory where the checkpoints are saved; must not already contain checkpoints
+  log_dir: ${output_dir}/training_logs                     # the directory of the (small) records of training, see below; with the checkpoints if removed
   logging_steps: 10                                        # the number of training steps between logging
+  save_epoch_checkpoints: true                             # save the model (without optimizer state) at the end of every epoch
 
   evotune:                                                 # parameters specific to the EvoTune algorithm
     _target_: shinka.train.configuration.EvoTuneConfig
@@ -78,12 +80,14 @@ training_config:
     lr_scheduler: "cosine"
     warmup_ratio: 0.1
     max_length: 2048
+    precompute_ref_log_probs: true                         # compute the reference log-probs once, before training, instead of at every step
 
   hardware:                                                # parameters related to hardware/precision
     _target_: shinka.train.configuration.HardwareConfig
     fp16: false                                            # whether fp16 should be used
     bf16: true                                             # whether bf16 should be used
     gradient_checkpointing: false                          # recompute activations to save GPU memory (slower)
+    # attn_implementation: sdpa                            # optional: the attention implementation, e.g. sdpa or eager (the model's default if unset)
 
   lora:                                                    # parameters related to Low-Rank Adaptation
     _target_: shinka.train.configuration.LoRAConfig
@@ -96,7 +100,18 @@ training_config:
       - "v_proj"
       - "k_proj"
       - "o_proj"
+
+  distributed:                                             # how training uses several GPUs (see below)
+    _target_: shinka.train.configuration.DistributedConfig
+    strategy: auto                                         # one of [auto, none, ddp, fsdp]
+    num_processes: auto                                    # the number of GPUs for ddp and fsdp, or auto for all the visible ones
+    keep_global_batch_size: true                           # keep batch_size * gradient_accumulation_steps pairs per update
+    fsdp_config: {}                                        # options of FSDP, e.g. {cpu_offload: true}
 ```
+
+`fsdp_config.cpu_ram_efficient_loading` is refused without LoRA: the reference
+model of DPO would only be loaded in the first process, and the other
+processes would train against a reference model of zeros.
 
 - For an explanation on each parameter in the `hyperparameters` entry, see the
 [`DPOConfig` documentation](https://huggingface.co/docs/trl/v1.20.0/en/dpo_trainer#trl.DPOConfig)
@@ -108,6 +123,59 @@ which reads a value below 1 as a fraction of the training steps.
 - For an explanation on each parameter in the `lora` entry, see the
 [`LoraConfig` documentation](https://huggingface.co/docs/peft/en/package_reference/lora)
 from HuggingFace's `peft` package.
+
+- `precompute_ref_log_probs` saves a forward pass of the reference model per
+step from the second epoch on. It isn't supported with FSDP and LoRA, where
+it is turned off with a warning.
+
+#### Training with several GPUs
+
+The vLLM server is stopped during training, so training can use every GPU.
+`distributed.strategy` chooses how:
+
+| Strategy | How | When |
+|---|---|---|
+| `none` | One process. With several GPUs, the layers of the model are split across them: one GPU computes at a time, so this only pools their memory | One GPU |
+| `ddp` | One process per GPU, each with a full copy of the model, training on different preference pairs | The model and its training state fit on one GPU, e.g. LoRA on a 12B model with 40 GB GPUs or more |
+| `fsdp` | One process per GPU, each holding a shard of the weights, gradients and optimizer state (FSDP2) | Full fine-tuning, or models that don't fit on one GPU |
+| `auto` | `none` with one GPU; with several, `fsdp` without LoRA or if the weights take more than half a GPU (in the dtype they are trained in: float32 with neither `bf16` nor `fp16`), otherwise `ddp` | Default |
+
+With `ddp` and `fsdp`, each training period runs `torchrun` in a subprocess,
+whose output is written to `dpo_worker.log` in the period's logs folder (see below).
+The main process then merges the LoRA adapters (kept in `adapter/`) on the CPU
+and saves the full model to `latest/`, like with a single process.
+
+With `keep_global_batch_size: true`, the pairs of an update are split across
+the processes: with `batch_size: 4`, `gradient_accumulation_steps: 2` and 4
+GPUs, each process trains on 2 pairs per update, and an update still uses 8.
+When the number of GPUs doesn't divide `batch_size * gradient_accumulation_steps`,
+it is rounded up (with a warning). With `false`, each process uses
+`batch_size` and `gradient_accumulation_steps` as they are: N times more pairs
+per update, and N times fewer updates.
+
+#### Training logs
+
+`log_dir` holds the records of training, apart from the checkpoints, which
+can then live on another filesystem (e.g. a scratch filesystem) without
+taking the logs with them:
+
+```
+training_logs/
+├── period_timings.jsonl      # the duration of each phase of every period (vLLM start-up,
+│                             # evolution, dataset, training and its phases), one per line
+└── period_01/                # the training of the model of checkpoints_for_period_01, served
+    │                         # in evolution period 01 (whose vLLM logs are in vllm_logs/period_01)
+    ├── preference_pairs.jsonl  # the preference dataset, one pair per line
+    ├── trainer_state.json      # the metrics of every logged step (loss, rewards, accuracies...)
+    ├── training_args.json      # every argument of the trainer
+    ├── spec.json               # with ddp and fsdp: the plan of the training processes
+    └── dpo_worker.log          # with ddp and fsdp: their output
+```
+
+Without `log_dir`, these files are kept with the checkpoints:
+`period_timings.jsonl` in `base_output_dir`, and the others in each
+`checkpoints_for_period_NN`. Like the checkpoints, a `log_dir` with the logs of
+a previous run's training periods is refused.
 
 ### 2. Inference Config
 
