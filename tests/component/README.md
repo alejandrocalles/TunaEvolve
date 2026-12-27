@@ -98,7 +98,11 @@ square to maximize their minimum distance: the random baseline scores about
 0.04, a grid about 0.33, the best known layout about 0.389.
 
 To add a task, create `fixtures/tasks/<name>/` with the three files above and
-pass `--task <name>`.
+pass `--task <name>`. The model sees the whole initial program, once per
+program in each prompt: keep notes for developers in `task.yaml` rather than in
+its comments, don't call the task a toy in it, and don't describe the
+implementation in docstrings inside the EVOLVE-BLOCK (models copy them
+unchanged into programs that do something else).
 
 ### Synthetic preference data
 

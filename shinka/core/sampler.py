@@ -92,15 +92,17 @@ class PromptSampler:
                 p=self.patch_type_probs,
             )
 
+        # the formats of the full and cross patches show the reply's code block
+        # as ```{language}, filled in here
         if patch_type == "diff":
             sys_msg += DIFF_SYS_FORMAT
         elif patch_type == "full":
             # Randomly sample from different full rewrite variants
             full_variant_idx = np.random.randint(0, len(FULL_SYS_FORMATS))
             selected_format = FULL_SYS_FORMATS[full_variant_idx]
-            sys_msg += selected_format
+            sys_msg += selected_format.format(language=self.language)
         elif patch_type == "cross":
-            sys_msg += CROSS_SYS_FORMAT
+            sys_msg += CROSS_SYS_FORMAT.format(language=self.language)
 
         if len(archive_inspirations) > 0:
             eval_history_msg = construct_eval_history_msg(

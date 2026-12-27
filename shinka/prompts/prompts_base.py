@@ -44,7 +44,7 @@ def construct_eval_history_msg(
     """Construct an edit message for the given parent program and
     inspiration programs."""
     inspiration_str = (
-        "Here are the performance metrics of a set of prioviously "
+        "Here are the performance metrics of a set of previously "
         "implemented programs:\n\n"
     )
     for i, prog in enumerate(inspiration_programs):
