@@ -1,5 +1,15 @@
 # Settings that point the real evolution config at this toy task.
 # Paths are relative to this directory.
+#
+# Notes for developers (not shown to the model, which sees every program of a
+# prompt in full, and would read them many times):
+# - initial.py imports everything the evolved code may use, outside of the
+#   EVOLVE-BLOCK: that code is not evolved, and libraries that aren't imported
+#   there may be missing from the evaluation environment. task_sys_msg lists
+#   these imports and forbids others.
+# - initial.py doesn't call the task a toy, and the docstring inside the
+#   EVOLVE-BLOCK doesn't describe the implementation: models copy it unchanged
+#   into programs that do something else.
 language: python
 initial_program: initial.py
 evaluator: evaluate.py

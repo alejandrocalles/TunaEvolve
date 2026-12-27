@@ -47,9 +47,41 @@ class ProgramSamples:
     final: Optional[Sample] = None
     failed_first: Optional[Sample] = None
 
+def select_window(programs: List[database.Program], dataset_window: Optional[int]) -> List[database.Program]:
+    """The programs of the last `dataset_window` generations (all of them if `None`)."""
+    if dataset_window is None or not programs:
+        return list(programs)
+    latest = max(program.generation for program in programs)
+    return [program for program in programs if program.generation > latest - dataset_window]
+
+
+def chosen_score_threshold(programs: List[database.Program], percentile: Optional[float]) -> Optional[float]:
+    """The score at the given percentile (in [0, 1]) of the correct programs,
+    with linear interpolation, or `None` if `percentile` is `None` or no
+    program is correct.
+
+    Only correct programs count: chosen programs are always correct, and
+    the scores of incorrect programs (often 0) aren't comparable to theirs.
+    """
+    if percentile is None:
+        return None
+    scores = sorted(
+        program.combined_score for program in programs
+        if program.correct and program.combined_score is not None and math.isfinite(program.combined_score)
+    )
+    if not scores:
+        return None
+    position = percentile * (len(scores) - 1)
+    lower = math.floor(position)
+    upper = min(lower + 1, len(scores) - 1)
+    return scores[lower] + (scores[upper] - scores[lower]) * (position - lower)
+
+
 def build_dpo_dataset(
     programs: List[database.Program],
     save_path: Optional[pathlib.Path] = None,
+    dataset_window: Optional[int] = None,
+    percentile_threshold_for_chosen_program: Optional[float] = None,
 ) -> Union[datasets.Dataset, datasets.IterableDataset]:
     """Returns a preference dataset from the given list of programs for DPO training.
 
@@ -75,10 +107,33 @@ def build_dpo_dataset(
             prompt as extracted by `extract_samples()`.
         save_path:
             If not `None` the generated dataset will be saved to this path.
+        dataset_window:
+            If not `None`, only the programs of the last `dataset_window`
+            generations (counted back from the latest generation among
+            `programs`) are used.
+        percentile_threshold_for_chosen_program:
+            If not `None`, a percentile in [0, 1]: pairs whose chosen program
+            scores below that percentile of the scores of the correct programs
+            (of the window, if `dataset_window` is set) are dropped.
 
     Raises:
         EmptyPreferenceDatasetError: No preference pair could be built.
     """
+    num_programs = len(programs)
+    programs = select_window(programs, dataset_window)
+    if dataset_window is not None:
+        logger.info(
+            f"Dataset window of {dataset_window} generation(s): using {len(programs)} of {num_programs} program(s)"
+        )
+    threshold = chosen_score_threshold(programs, percentile_threshold_for_chosen_program)
+    if percentile_threshold_for_chosen_program is not None:
+        logger.info(
+            f"Keeping the pairs whose chosen program scores at least {threshold} "
+            f"(percentile {percentile_threshold_for_chosen_program} of the correct programs)"
+            if threshold is not None else
+            "No correct program to compute the score percentile of chosen programs from"
+        )
+    num_below_threshold = 0
 
     generations: Dict[int, List[database.Program]] = {}
     for program in programs:
@@ -88,6 +143,7 @@ def build_dpo_dataset(
 
     def row_generator():
         """Yields rows for the DPO dataset"""
+        nonlocal num_below_threshold
         # we group the programs by generation because we assume all programs
         # within the same generation have the same prompt
         # thus, we will only pair-up programs from the same generation
@@ -149,6 +205,9 @@ def build_dpo_dataset(
                     yield rejected_sample, correct_sample
 
             for rejected_sample, chosen_sample in preference_pairs_generator():
+                if threshold is not None and chosen_sample.program.combined_score < threshold:
+                    num_below_threshold += 1
+                    continue
                 # for a dataset in conversational format,
                 # all three columns ('prompt', 'chosen', 'rejected')
                 # expect a list of messages: the prompt holds the system
@@ -176,9 +235,19 @@ def build_dpo_dataset(
     # for efficieny, however, for debugging purposes, we materialize
     # the rows here and then use Dataset.from_list instead
     rows = [row for row in row_generator()]
+    if num_below_threshold:
+        logger.info(
+            f"Dropped {num_below_threshold} pair(s) whose chosen program scores below {threshold} "
+            f"(percentile_threshold_for_chosen_program={percentile_threshold_for_chosen_program})"
+        )
 
     if not rows:
         message = "DPO PREFERENCE DATASET NOT GENERATED because no generation had enough valid programs"
+        if dataset_window is not None or percentile_threshold_for_chosen_program is not None:
+            message += (
+                f" (with dataset_window={dataset_window}, percentile_threshold_for_chosen_program="
+                f"{percentile_threshold_for_chosen_program}: {num_below_threshold} pair(s) below the score threshold)"
+            )
         logger.fatal(message)
         raise EmptyPreferenceDatasetError(message)
 

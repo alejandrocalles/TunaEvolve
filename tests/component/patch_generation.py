@@ -179,6 +179,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-tokens", type=int, default=None, help="Output token limit (default: the LLM client's)")
     parser.add_argument("--reasoning-effort", default=None, help="Reasoning effort of reasoning models (default: auto)")
     parser.add_argument("--max-parallel-queries", type=int, default=4)
+    parser.add_argument(
+        "--archive-inspirations",
+        type=int,
+        default=4,
+        help="Inspiration programs from the archive in each prompt (DatabaseConfig.num_archive_inspirations); "
+             "fewer make shorter prompts",
+    )
+    parser.add_argument(
+        "--top-k-inspirations",
+        type=int,
+        default=2,
+        help="Inspiration programs among the best in each prompt (DatabaseConfig.num_top_k_inspirations)",
+    )
     parser.add_argument("--min-seconds-between-requests", type=float, default=1.0)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For a local model")
     parser.add_argument(
@@ -241,8 +254,8 @@ def build_runner(args: argparse.Namespace, output_dir: Path):
         db_path="evolution_db.sqlite",
         num_islands=2,
         archive_size=20,
-        num_archive_inspirations=4,
-        num_top_k_inspirations=2,
+        num_archive_inspirations=args.archive_inspirations,
+        num_top_k_inspirations=args.top_k_inspirations,
     )
     job_config = LocalJobConfig(eval_program_path=str(task_dir / task["evaluator"]))
     return TunaEvolutionRunner(evo_config=evo_config, job_config=job_config, db_config=db_config, verbose=True)

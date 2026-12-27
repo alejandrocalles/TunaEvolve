@@ -9,6 +9,8 @@ logger = logging.getLogger(__name__)
 
 _FENCE_LINE = re.compile(r"^\s*```([\w+-]*)\s*$", re.MULTILINE)
 _PYTHON_IMPORT = re.compile(r"^\s*(?:import\s+[\w.]+|from\s+[\w.]+\s+import\s).*$")
+# top-level definitions of Python code: functions, classes and assignments
+_PYTHON_TOP_LEVEL_DEFINITION = re.compile(r"^(?:(?:async\s+)?def|class)\s+(\w+)|^(\w+)\s*(?::[^=]*)?=(?!=)")
 
 
 def _create_no_code_error(patch_str: str, language: str) -> str:
@@ -64,6 +66,42 @@ def _discarded_imports(patch_code: str, original: str, language: str) -> List[st
         for line in _lines_outside_evolve_blocks(patch_code)
         if _PYTHON_IMPORT.match(line) and line.strip() not in original_imports
     ]
+
+
+def _repeated_outside_code(payload: str, original: str, language: str) -> List[str]:
+    """The imports and top-level definitions of the code outside of the
+    EVOLVE-BLOCKs of `original` that `payload` repeats at its top level, e.g.
+    when a full rewrite without markers is a whole program."""
+    if language != "python":
+        return []
+
+    def top_level(lines: List[str]) -> List[str]:
+        found = []
+        for line in lines:
+            if _PYTHON_IMPORT.match(line) and not line[:1].isspace():
+                found.append(line.strip())
+            elif match := _PYTHON_TOP_LEVEL_DEFINITION.match(line):
+                found.append(match.group(1) or match.group(2))
+        return found
+
+    outside = set(top_level(_lines_outside_evolve_blocks(original)))
+    repeated = []
+    for item in top_level(payload.splitlines()):
+        if item in outside and item not in repeated:
+            repeated.append(item)
+    return repeated
+
+
+def _warn_missing_markers(handling: str, repeated: List[str]) -> None:
+    """Warns that a full rewrite has no EVOLVE-BLOCK markers, which the
+    prompt asks the model to keep."""
+    message = f"The full rewrite has no EVOLVE-BLOCK markers: {handling}"
+    if repeated:
+        message += (
+            f". It repeats code from outside the EVOLVE-BLOCK ({', '.join(repeated)}), "
+            "which the program now defines twice"
+        )
+    logger.warning(message)
 
 
 def _create_discarded_imports_error(imports: List[str]) -> str:
@@ -240,6 +278,11 @@ def apply_full_patch(
                     updated_content = (
                         immutable_prefix + replacement_content + immutable_suffix
                     )
+                    _warn_missing_markers(
+                        "it repeats the code outside the EVOLVE-BLOCK unchanged, so the code "
+                        "between them is used as the EVOLVE-BLOCK",
+                        [],
+                    )
                 else:
                     # Otherwise, assume the patch_code represents only the
                     # evolve-block payload and insert it directly between markers.
@@ -254,6 +297,10 @@ def apply_full_patch(
                     if end_match is not None and payload and not payload.endswith("\n"):
                         payload = payload + "\n"
                     updated_content = immutable_prefix + payload + immutable_suffix
+                    _warn_missing_markers(
+                        "the whole reply is inserted into the EVOLVE-BLOCK",
+                        _repeated_outside_code(patch_code, original, language),
+                    )
             else:
                 # Multiple EVOLVE-BLOCK regions found, ambiguous without markers
                 error_message = (

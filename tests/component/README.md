@@ -10,7 +10,7 @@ Run them from the repository root with `uv run`:
 | Script | What it tests | Requirements |
 |---|---|---|
 | `patch_generation.py` | Evolution only: prompts, LLM queries, retries, patch parsing and evaluation, on a toy task | API key of the model, or a GPU for a `local-` model (served with vLLM) |
-| `dpo_training.py` | DPO training: dataset from synthetic programs, `launch_dpo` over one or more periods, saved models, optionally vLLM serving | GPU, access to the model weights |
+| `dpo_training.py` | DPO training: dataset from synthetic programs, `run_dpo_training` over one or more periods (in one process, or with DDP/FSDP over several GPUs), saved models, optionally vLLM serving | GPU(s), access to the model weights |
 | `vllm_serving.py` | vLLM serving only: `VLLMServer` startup, `/v1/models`, a query through the runner's client, shutdown. Streams the server's logs into the test log | GPU, access to the model weights, port 8000 free |
 | `tuna_evolve.py` | The full `TunaEvolveLauncher` loop: vLLM serving + evolution + DPO training periods | GPU(s), access to the model weights |
 
@@ -18,6 +18,7 @@ Run them from the repository root with `uv run`:
 uv run tests/component/patch_generation.py --model gpt-5.6
 uv run tests/component/patch_generation.py --model local-google/gemma-3-4b-it
 uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --periods 2 --serve
+uv run tests/component/dpo_training.py --model google/gemma-3-4b-it --distributed ddp --periods 2
 uv run tests/component/vllm_serving.py --model google/gemma-3-4b-it
 uv run tests/component/tuna_evolve.py --model google/gemma-3-4b-it
 ```
@@ -97,7 +98,11 @@ square to maximize their minimum distance: the random baseline scores about
 0.04, a grid about 0.33, the best known layout about 0.389.
 
 To add a task, create `fixtures/tasks/<name>/` with the three files above and
-pass `--task <name>`.
+pass `--task <name>`. The model sees the whole initial program, once per
+program in each prompt: keep notes for developers in `task.yaml` rather than in
+its comments, don't call the task a toy in it, and don't describe the
+implementation in docstrings inside the EVOLVE-BLOCK (models copy them
+unchanged into programs that do something else).
 
 ### Synthetic preference data
 
