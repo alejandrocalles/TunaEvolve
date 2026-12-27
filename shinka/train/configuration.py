@@ -116,9 +116,34 @@ class EvoTuneConfig:
         num_generations_per_period:
             The number of generations of programs that must be produced before
             a training period starts.
+        dataset_window:
+            If set, a positive integer: the preference dataset of a training
+            period only uses the programs of the last `dataset_window`
+            generations. If `None`, it uses every program of the database.
+        percentile_threshold_for_chosen_program:
+            If set, a percentile in [0, 1]: pairs whose chosen program scores
+            below that percentile are dropped. The percentile is that of the
+            scores of the correct programs used for the dataset (those of the
+            window, with `dataset_window`). If `None`, no pair is dropped for
+            its score.
     """
     training_enabled: bool = True
     num_generations_per_period: int = 3
+    dataset_window: Optional[int] = None
+    percentile_threshold_for_chosen_program: Optional[float] = None
+
+    def __post_init__(self):
+        if self.dataset_window is not None and (
+            isinstance(self.dataset_window, bool) or not isinstance(self.dataset_window, int) or self.dataset_window < 1
+        ):
+            raise ValueError(f"dataset_window must be a positive integer or None, got {self.dataset_window!r}")
+        percentile = self.percentile_threshold_for_chosen_program
+        if percentile is not None and (
+            isinstance(percentile, bool) or not isinstance(percentile, (int, float)) or not 0 <= percentile <= 1
+        ):
+            raise ValueError(
+                f"percentile_threshold_for_chosen_program must be a number in [0, 1] or None, got {percentile!r}"
+            )
 
 """
 DPO-specific configuration
@@ -143,6 +168,13 @@ class DPOHyperparameters:
             training, instead of at every step of every epoch. Saves a forward
             pass per step after the first epoch. Not supported, and turned off
             with a warning, with FSDP and LoRA.
+        drop_long_pairs:
+            Drop the preference pairs whose prompt and longer reply have more
+            than `max_length` tokens, before training. If false, the trainer
+            drops those whose prompt alone has `max_length` tokens or more, and
+            trains on the others with their replies cut to fit, comparing only
+            the start of the two replies. Either way, the pairs that don't fit
+            are reported in a warning.
     """
     beta: float = 0.1
     learning_rate: float= 5e-6
@@ -153,6 +185,7 @@ class DPOHyperparameters:
     warmup_ratio: float = 0.1
     max_length: int = 1024
     precompute_ref_log_probs: bool = False
+    drop_long_pairs: bool = True
 
     def __post_init__(self):
         if not 0 <= self.warmup_ratio < 1:

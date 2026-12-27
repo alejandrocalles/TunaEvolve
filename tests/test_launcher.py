@@ -127,7 +127,7 @@ def test_period_names_are_used_for_checkpoints_and_logs(tmp_path):
 def test_training_periods_train_the_served_model_and_record_timings(tmp_path, monkeypatch):
     import json
 
-    from shinka.train.distributed import BatchPlan, TrainingPlan
+    from shinka.train.distributed import BatchPlan, TrainingPlan, TrainingReport
 
     class FakeServer:
         def __init__(self, model_path_or_id, served_model_name, config, log_subdir=None):
@@ -146,11 +146,12 @@ def test_training_periods_train_the_served_model_and_record_timings(tmp_path, mo
         assert log_dir is None
         trainings.append((model_dir, checkpoints_dir, save_dir))
         plan = TrainingPlan(strategy="ddp", num_processes=2, batch=BatchPlan(2, 1, 4), reason="test")
-        return plan, {"train_s": 2.0}
+        pairs = {"pairs": 3, "pairs_trained": 2, "pairs_dropped": 1}
+        return plan, TrainingReport(timings={"train_s": 2.0}, pairs=pairs)
 
     monkeypatch.setattr(launcher_module, "VLLMServer", FakeServer)
     monkeypatch.setattr(launcher_module, "set_local_vllm_server", lambda url, key: None)
-    monkeypatch.setattr(launcher_module, "build_dpo_dataset", lambda programs: ["pair"] * 3)
+    monkeypatch.setattr(launcher_module, "build_dpo_dataset", lambda programs, **filters: ["pair"] * 3)
     monkeypatch.setattr(launcher_module, "run_dpo_training", fake_training)
     monkeypatch.setattr(TunaEvolveLauncher, "_copy_base_model", staticmethod(lambda model_id, destination: None))
 
@@ -173,6 +174,7 @@ def test_training_periods_train_the_served_model_and_record_timings(tmp_path, mo
     assert lines[0]["training_strategy"] == "ddp" and lines[0]["training_processes"] == 2
     assert lines[0]["preference_pairs"] == 3
     assert lines[0]["training_phases_s"] == {"train_s": 2.0}
+    assert lines[0]["training_pairs"] == {"pairs": 3, "pairs_trained": 2, "pairs_dropped": 1}
     assert {"vllm_startup_s", "evolution_s", "dataset_s", "training_s"} <= set(lines[0])
     # the last evolution period isn't followed by training
     assert "training_s" not in lines[2]
@@ -181,7 +183,7 @@ def test_training_periods_train_the_served_model_and_record_timings(tmp_path, mo
 def test_training_records_go_to_the_log_dir(tmp_path, monkeypatch):
     import json
 
-    from shinka.train.distributed import BatchPlan, TrainingPlan
+    from shinka.train.distributed import BatchPlan, TrainingPlan, TrainingReport
 
     class FakeServer:
         def __init__(self, model_path_or_id, served_model_name, config, log_subdir=None):
@@ -197,11 +199,11 @@ def test_training_records_go_to_the_log_dir(tmp_path, monkeypatch):
 
     def fake_training(dataset, model_dir, checkpoints_dir, save_dir, training_config, log_dir):
         log_dirs.append(log_dir)
-        return TrainingPlan(strategy="none", num_processes=1, batch=BatchPlan(4, 2, 8), reason="test"), {}
+        return TrainingPlan(strategy="none", num_processes=1, batch=BatchPlan(4, 2, 8), reason="test"), TrainingReport()
 
     monkeypatch.setattr(launcher_module, "VLLMServer", FakeServer)
     monkeypatch.setattr(launcher_module, "set_local_vllm_server", lambda url, key: None)
-    monkeypatch.setattr(launcher_module, "build_dpo_dataset", lambda programs: ["pair"])
+    monkeypatch.setattr(launcher_module, "build_dpo_dataset", lambda programs, **filters: ["pair"])
     monkeypatch.setattr(launcher_module, "run_dpo_training", fake_training)
     monkeypatch.setattr(TunaEvolveLauncher, "_copy_base_model", staticmethod(lambda model_id, destination: None))
 
@@ -235,3 +237,50 @@ def test_existing_training_logs_are_not_overwritten(tmp_path):
     assert not launcher._checkpoints_dir_is_fresh()
     asyncio.run(launcher.launch())
     assert not runner.started
+
+
+def test_dataset_filters_and_untrained_latest_generations(tmp_path, monkeypatch, caplog):
+    from shinka.train.distributed import BatchPlan, TrainingPlan, TrainingReport
+
+    class FakeServer:
+        def __init__(self, model_path_or_id, served_model_name, config, log_subdir=None):
+            self.base_url, self.api_key = "http://127.0.0.1:9123/v1", None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    filters = []
+
+    def fake_dataset(programs, **kwargs):
+        filters.append(kwargs)
+        return ["pair"]
+
+    def fake_training(dataset, model_dir, checkpoints_dir, save_dir, training_config, log_dir):
+        # the pairs of generations 3-4 (the last evolution period) were too long
+        pairs = {"generations": [1, 2, 3, 4], "generations_trained": [1, 2]}
+        return TrainingPlan("none", 1, BatchPlan(4, 2, 8), "test"), TrainingReport(pairs=pairs)
+
+    monkeypatch.setattr(launcher_module, "VLLMServer", FakeServer)
+    monkeypatch.setattr(launcher_module, "set_local_vllm_server", lambda url, key: None)
+    monkeypatch.setattr(launcher_module, "build_dpo_dataset", fake_dataset)
+    monkeypatch.setattr(launcher_module, "run_dpo_training", fake_training)
+    monkeypatch.setattr(TunaEvolveLauncher, "_copy_base_model", staticmethod(lambda model_id, destination: None))
+
+    # evolution periods of generations 1-2, 3-4 and 5-6, with trainings after the first two
+    runner = FakeRunner(["local-google/gemma-3-4b-it"], num_generations=7)
+    runner.db = types.SimpleNamespace(get_all_programs=lambda: [])
+    launcher = make_launcher(tmp_path, runner, training_enabled=True)
+    launcher.training_config.evotune.num_generations_per_period = 2
+    launcher.training_config.evotune.dataset_window = 4
+    launcher.training_config.evotune.percentile_threshold_for_chosen_program = 0.5
+    asyncio.run(launcher.launch())
+
+    assert filters == [{"dataset_window": 4, "percentile_threshold_for_chosen_program": 0.5}] * 2
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING" and "trains on no" in r.getMessage()]
+    # the first training has pairs of generations 1-2; the second has none of generations 3-4
+    assert len(warnings) == 1
+    assert "Training period 2" in warnings[0] and "generations 3-4" in warnings[0]
+    assert "generation(s) [3, 4] are dropped" in warnings[0]

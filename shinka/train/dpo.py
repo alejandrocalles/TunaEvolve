@@ -4,7 +4,7 @@ import os
 import pathlib
 import shutil
 import time
-from typing import Any, Dict, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 import datasets
 import peft
@@ -153,6 +153,54 @@ def _save_trainer_state(log_dir: str, trainer: DPOTrainer) -> None:
     trainer.state.save_to_json(str(path))
 
 
+def pair_lengths(dataset: datasets.Dataset, processing_class) -> Optional[List[int]]:
+    """The number of tokens of each preference pair as the trainer sees it:
+    the prompt with the longer of the two replies (chat template included),
+    or `None` if they can't be computed."""
+    try:
+        # what `DPOTrainer` tokenizes the pairs with
+        from trl.data_utils import _tokenize
+    except ImportError:  # moved in another version of TRL
+        logger.warning("Could not import trl.data_utils._tokenize: the lengths of the preference pairs are unknown")
+        return None
+    lengths = []
+    for pair in dataset:
+        lengths.append(max(
+            len(_tokenize(processing_class, pair["prompt"] + pair["chosen"])["input_ids"]),
+            len(_tokenize(processing_class, pair["prompt"] + pair["rejected"])["input_ids"]),
+        ))
+    return lengths
+
+
+def trained_pairs_report(train_dataset: datasets.Dataset, max_length: Optional[int]) -> Dict[str, Any]:
+    """What the trainer trains on, from its tokenized dataset (`trainer.train_dataset`).
+
+    `DPOTrainer` (TRL 1.20) drops a pair whose prompt alone has `max_length`
+    tokens or more, and keeps only the first `max_length` tokens of the
+    others (`keep_start`), cutting the end of their replies. It reports
+    neither, but by a progress bar.
+
+    Returns:
+        `pairs_trained`, `pairs_truncated` (trained, but a reply cut short)
+        and, if the pairs have a `generation` column, `generations_trained`.
+    """
+    pairs_truncated = 0
+    if max_length is not None:
+        for pair in train_dataset.select_columns(["prompt_ids", "chosen_ids", "rejected_ids"]):
+            if len(pair["prompt_ids"]) + max(len(pair["chosen_ids"]), len(pair["rejected_ids"])) > max_length:
+                pairs_truncated += 1
+    report: Dict[str, Any] = {"pairs_trained": len(train_dataset), "pairs_truncated": pairs_truncated}
+    if "generation" in train_dataset.column_names:
+        report["generations_trained"] = sorted(set(train_dataset["generation"]))
+    return report
+
+
+def measure_pairs(dataset: datasets.Dataset, model_dir: str) -> Optional[List[int]]:
+    """The number of tokens of each preference pair (see `pair_lengths`),
+    tokenized like the trainer of `model_dir` does."""
+    return pair_lengths(dataset, AutoProcessor.from_pretrained(model_dir))
+
+
 def _is_main_process() -> bool:
     """Whether this is the main training process (`torchrun` sets `RANK`)."""
     return os.environ.get("RANK", "0") == "0"
@@ -224,7 +272,8 @@ def launch_dpo(
             `TRAINING_ARGS_FILE`); `checkpoints_dir` if unset.
 
     Returns:
-        The duration of each phase of training, in seconds.
+        `timings`, the duration of each phase of training in seconds, and
+        `pairs`, what the trainer trained on (see `trained_pairs_report`).
     """
     _log_dataset_size(dataset)
     timings: Dict[str, float] = {}
@@ -254,6 +303,7 @@ def launch_dpo(
         peft_config=lora_config.to_peft_config(),
     )
     timings["setup_s"] = time.perf_counter() - start
+    pairs = trained_pairs_report(trainer.train_dataset, training_args.max_length)
 
     logger.info("Starting DPO training")
     start = time.perf_counter()
@@ -281,7 +331,7 @@ def launch_dpo(
     _release_memory()
 
     logger.info("Training complete")
-    return timings
+    return {"timings": timings, "pairs": pairs}
 
 
 def train_dpo_distributed(
@@ -323,8 +373,9 @@ def train_dpo_distributed(
         Other arguments: see `launch_dpo` and `build_training_args`.
 
     Returns:
-        In the main process, the duration of each phase of training, in
-        seconds; `None` in the other processes.
+        In the main process, the duration of each phase of training and what
+        the trainer did with the preference pairs, like `launch_dpo`; `None`
+        in the other processes.
     """
     timings: Dict[str, float] = {}
     start = time.perf_counter()
@@ -365,6 +416,9 @@ def train_dpo_distributed(
         peft_config=lora_config.to_peft_config(),
     )
     timings["setup_s"] = time.perf_counter() - start
+    pairs = None
+    if is_main_process:
+        pairs = trained_pairs_report(trainer.train_dataset, training_args.max_length)
 
     logger.info("Starting DPO training")
     start = time.perf_counter()
@@ -410,7 +464,7 @@ def train_dpo_distributed(
         timings["finalize_s"] = time.perf_counter() - start
 
     logger.info("Training complete")
-    return timings
+    return {"timings": timings, "pairs": pairs}
 
 
 def finalize_model(

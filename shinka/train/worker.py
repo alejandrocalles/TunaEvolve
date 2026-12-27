@@ -42,7 +42,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     from .dpo import train_dpo_distributed
 
     spec = WorkerSpec.load(args.spec)
-    timings = train_dpo_distributed(
+    report = train_dpo_distributed(
         dataset_dir=spec.dataset_dir,
         model_dir=spec.model_dir,
         checkpoints_dir=spec.checkpoints_dir,
@@ -59,8 +59,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         use_cpu=spec.use_cpu,
         log_dir=spec.log_dir,
     )
-    if timings is not None and spec.timings_path is not None:
-        pathlib.Path(spec.timings_path).write_text(json.dumps(timings, indent=2))
+    if report is not None and spec.report_path is not None:
+        pathlib.Path(spec.report_path).write_text(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

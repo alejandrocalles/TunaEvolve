@@ -116,10 +116,42 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-patch-attempts", type=int, default=5)
     parser.add_argument("--max-tokens", type=int, default=None, help="Output token limit (default: the LLM client's)")
     parser.add_argument("--max-parallel-queries", type=int, default=8)
+    parser.add_argument(
+        "--archive-inspirations",
+        type=int,
+        default=4,
+        help="Inspiration programs from the archive in each prompt (DatabaseConfig.num_archive_inspirations); "
+             "fewer make shorter prompts",
+    )
+    parser.add_argument(
+        "--top-k-inspirations",
+        type=int,
+        default=2,
+        help="Inspiration programs among the best in each prompt (DatabaseConfig.num_top_k_inspirations)",
+    )
+    parser.add_argument(
+        "--dataset-window",
+        type=int,
+        default=None,
+        help="Only train on the pairs of the last N generations (EvoTuneConfig.dataset_window; default: all)",
+    )
+    parser.add_argument(
+        "--chosen-percentile",
+        type=float,
+        default=None,
+        help="Drop the pairs whose chosen program scores below this percentile, in [0, 1], of the correct programs "
+             "(EvoTuneConfig.percentile_threshold_for_chosen_program; default: keep every pair)",
+    )
+    parser.add_argument(
+        "--drop-long-pairs",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Drop the pairs longer than --max-length before training, rather than train on cut replies",
+    )
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=4, help="Preference pairs per training step")
     parser.add_argument("--gradient-accumulation-steps", type=int, default=4)
-    parser.add_argument("--max-length", type=int, default=2048, help="Max tokens of prompt + response in training")
+    parser.add_argument("--max-length", type=int, default=8192, help="Max tokens of prompt + response in training")
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
     parser.add_argument(
@@ -231,8 +263,8 @@ def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: 
         db_path="evolution_db.sqlite",
         num_islands=2,
         archive_size=20,
-        num_archive_inspirations=4,
-        num_top_k_inspirations=2,
+        num_archive_inspirations=args.archive_inspirations,
+        num_top_k_inspirations=args.top_k_inspirations,
     )
     job_config = LocalJobConfig(eval_program_path=str(task_dir / task["evaluator"]))
     training_config = DPOTrainingConfig(
@@ -241,7 +273,12 @@ def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: 
         # the records of training stay with the outputs, even when the checkpoints are elsewhere
         log_dir=str(output_dir / "training_logs"),
         logging_steps=1,
-        evotune=EvoTuneConfig(training_enabled=True, num_generations_per_period=args.generations_per_period),
+        evotune=EvoTuneConfig(
+            training_enabled=True,
+            num_generations_per_period=args.generations_per_period,
+            dataset_window=args.dataset_window,
+            percentile_threshold_for_chosen_program=args.chosen_percentile,
+        ),
         hardware=HardwareConfig(
             fp16=args.precision == "fp16",
             bf16=args.precision == "bf16",
@@ -253,6 +290,7 @@ def build_launcher(args: argparse.Namespace, output_dir: Path, checkpoints_dir: 
             gradient_accumulation_steps=args.gradient_accumulation_steps,
             max_length=args.max_length,
             precompute_ref_log_probs=args.precompute_ref,
+            drop_long_pairs=args.drop_long_pairs,
         ),
         lora=LoRAConfig(enabled=args.lora, target_modules=["q_proj", "v_proj", "k_proj", "o_proj"]),
         distributed=DistributedConfig(strategy=args.distributed, num_processes=args.num_processes),
@@ -375,6 +413,21 @@ def main() -> None:
             f"training {t['training_s']:.0f}s with {t['training_strategy']} on {t['training_processes']} process(es) "
             f"({', '.join(f'{k} {v:.0f}s' for k, v in t['training_phases_s'].items())})"
         )
+    for t in trained_periods:
+        pairs = t.get("training_pairs") or {}
+        # the generations of the evolution period just before this training
+        new_generations = set(range(t["period"] * per_period + 1, (t["period"] + 1) * per_period + 1))
+        new_in_dataset = new_generations & set(pairs.get("generations", []))
+        new_trained = new_generations & set(pairs.get("generations_trained", []))
+        checks.check(
+            f"training after evolution period {t['period']} trains on the pairs of its generations",
+            bool(pairs) and new_trained == new_in_dataset,
+            f"generations with pairs: {sorted(new_in_dataset)}, trained on: {sorted(new_trained)}; "
+            f"{pairs.get('pairs_trained')}/{pairs.get('pairs')} pairs trained, {pairs.get('pairs_dropped')} dropped, "
+            f"{pairs.get('pairs_truncated')} truncated, longest {pairs.get('longest_pair_tokens')} tokens "
+            f"(max_length {pairs.get('max_length')})",
+        )
+
     if args.distributed != "auto":
         strategies = sorted({t["training_strategy"] for t in trained_periods})
         checks.check(
@@ -383,7 +436,10 @@ def main() -> None:
             f"strategies: {strategies}",
         )
 
-    training_logs = sorted(path.name for path in (output_dir / "training_logs").glob("period_*"))
+    # period_timings.jsonl is in the same folder: only the folders of the periods count
+    training_logs = sorted(
+        path.name for path in (output_dir / "training_logs").glob("period_*") if path.is_dir()
+    )
     expected_logs = [launcher._period_name(i) for i in range(1, expected_trainings + 1)]
     checks.check(
         "the records of every training period are in training_logs/",

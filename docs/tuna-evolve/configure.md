@@ -271,7 +271,8 @@ to `vllm_logs/` inside it, in a folder per evolution period with training
 | `Could not find nvcc` in `vllm.err` | `VLLM_USE_FLASHINFER_SAMPLER=1` is set (in `.env`, the shell or `vllm_config.env`) on a machine without a CUDA compiler: remove it. See [troubleshooting.md](./troubleshooting.md). |
 | vLLM times out or exits early | Not enough GPU memory: lower `max_model_len`, use a smaller model, or check `vllm.err` under `vllm_logs/` in the run's directory. If the message says the logs show a CUDA error, see [troubleshooting.md](./troubleshooting.md). |
 | `main.py` stops before printing the configuration, with a "CUDA environment" report | A driver or GPU problem found at startup: see the report and [troubleshooting.md](./troubleshooting.md). |
-| CUDA out of memory during training | Enable LoRA, lower `batch_size` (raise `gradient_accumulation_steps`), or lower `max_length`. |
+| CUDA out of memory during training | Enable LoRA, set `gradient_checkpointing: true`, lower `batch_size` (raise `gradient_accumulation_steps`), or use more GPUs with `fsdp`. Lowering `max_length` also helps, but pairs longer than it are dropped or cut short: check the training warnings. |
+| `preference pairs are not trained on` or `have replies cut short` | Their prompt and reply are longer than `max_length`: raise it to the longest pair the warning reports. |
 | `Resuming training is not supported` | `base_output_dir` already has checkpoints; use a new run name. |
 | `Found the logs of ... training period(s)` | `log_dir` already has the training logs of another run; use a new run name. |
 | `KeyError: 'GEMINI_API_KEY'` (or similar) | Key missing from `.env`. |

@@ -41,7 +41,8 @@ DDP_MAX_WEIGHTS_FRACTION = 0.5
 INPUTS_DIR = "dpo_inputs"
 SPEC_FILE = "spec.json"
 DATASET_DIR = "dataset"
-TIMINGS_FILE = "timings.json"
+# what the main process reports back (`TrainingReport`)
+REPORT_FILE = "report.json"
 # the records of a training period, in its logs folder (by default, its checkpoints folder):
 # the output of the training processes
 LOG_FILE = "dpo_worker.log"
@@ -334,7 +335,7 @@ class WorkerSpec:
     gradient_accumulation_steps: int
     fsdp_config: Dict[str, Any] = dataclasses.field(default_factory=dict)
     save_epoch_checkpoints: bool = True
-    timings_path: Optional[str] = None
+    report_path: Optional[str] = None
     use_cpu: bool = False
     log_dir: Optional[str] = None
 
@@ -361,6 +362,93 @@ class WorkerSpec:
 # ==============================================================================
 #       Running the worker
 # ==============================================================================
+
+@dataclasses.dataclass
+class TrainingReport:
+    """What happened in a training period.
+
+    Attributes:
+        timings: The duration of each phase of training, in seconds.
+        pairs: What happened to the preference pairs: `pairs` (given),
+            `max_length`, `drop_long_pairs`, `longest_pair_tokens` and
+            `pairs_too_long` (more tokens than `max_length`; `None` if the
+            lengths are unknown), `pairs_trained`, `pairs_dropped` (given but
+            not trained on), `pairs_truncated` (trained on with replies cut
+            short) and, if the pairs have a `generation` column,
+            `generations` and `generations_trained`. Empty if unknown.
+    """
+    timings: Dict[str, float] = dataclasses.field(default_factory=dict)
+    pairs: Dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+def warn_about_pairs(pairs: Dict[str, Any]) -> None:
+    """Warns about the preference pairs that are dropped or cut short because
+    of `max_length`, which the trainer doesn't report itself."""
+    if not pairs:
+        return
+    max_length, longest = pairs.get("max_length"), pairs.get("longest_pair_tokens")
+    advice = (
+        f" The longest pair has {longest} tokens: a max_length of at least {longest} would fit every pair."
+        if longest is not None else ""
+    )
+    untrained = sorted(set(pairs.get("generations", [])) - set(pairs.get("generations_trained", [])))
+    lost = f", including every pair of generation(s) {untrained}" if untrained else ""
+    dropped = pairs.get("pairs_dropped") or 0
+    too_long = pairs.get("pairs_too_long") or 0
+    if pairs.get("drop_long_pairs") and too_long:
+        logger.warning(
+            f"{too_long} of {pairs['pairs']} preference pairs are dropped: their prompt and longer reply have more "
+            f"than max_length ({max_length}) tokens{lost}." + advice
+        )
+        dropped -= too_long
+        lost = ""
+    if dropped:
+        logger.warning(
+            f"{dropped} of {pairs['pairs']} preference pairs are not trained on: their prompt alone has max_length "
+            f"({max_length}) tokens or more{lost}." + advice
+        )
+    if pairs.get("pairs_truncated"):
+        logger.warning(
+            f"{pairs['pairs_truncated']} of {pairs['pairs_trained']} trained preference pairs have replies cut short "
+            f"to fit max_length ({max_length}) tokens: DPO only compares the start of their replies." + advice
+        )
+
+
+def select_pairs_that_fit(
+    dataset: datasets.Dataset,
+    lengths: Optional[Sequence[int]],
+    max_length: Optional[int],
+    drop_long_pairs: bool,
+) -> Tuple[datasets.Dataset, Dict[str, Any]]:
+    """The pairs to train on, and what is known about the pairs before training.
+
+    Args:
+        lengths: The number of tokens of each pair (prompt and longer reply),
+            or `None` if unknown.
+
+    Returns:
+        The pairs of at most `max_length` tokens if `drop_long_pairs` (and the
+        lengths are known), otherwise all of them; and `pairs`, `max_length`,
+        `drop_long_pairs`, `longest_pair_tokens`, `pairs_too_long` and
+        `generations` (see `TrainingReport.pairs`).
+    """
+    too_long = None
+    if lengths is not None and max_length is not None:
+        too_long = [index for index, length in enumerate(lengths) if length > max_length]
+    info: Dict[str, Any] = {
+        "pairs": len(dataset),
+        "max_length": max_length,
+        "drop_long_pairs": drop_long_pairs,
+        "longest_pair_tokens": max(lengths) if lengths else None,
+        "pairs_too_long": None if too_long is None else len(too_long),
+    }
+    if "generation" in dataset.column_names:
+        info["generations"] = sorted(set(dataset["generation"]))
+    if drop_long_pairs and too_long:
+        too_long_set = set(too_long)
+        dataset = dataset.select([index for index in range(len(dataset)) if index not in too_long_set])
+    return dataset, info
+
 
 def worker_command(spec_path: Union[str, pathlib.Path], num_processes: int) -> List[str]:
     """The command that runs `num_processes` training processes on this machine.
@@ -476,9 +564,12 @@ def run_dpo_training(
     gpu_memory: Optional[Sequence[int]] = None,
     use_cpu: bool = False,
     log_dir: Optional[str] = None,
-) -> Tuple[TrainingPlan, Dict[str, float]]:
+) -> Tuple[TrainingPlan, TrainingReport]:
     """Trains a model with DPO for one training period, in this process or
     with one process per GPU depending on `training_config.distributed`.
+
+    The pairs with more than `max_length` tokens are dropped first, if
+    `hyperparameters.drop_long_pairs`.
 
     The trained model is saved as a full model to `save_dir`, see `launch_dpo`.
 
@@ -496,10 +587,16 @@ def run_dpo_training(
             `checkpoints_dir` if unset.
 
     Returns:
-        The plan of the period, and the duration of each phase of training
-        in seconds.
+        The plan of the period, and its report: the duration of each phase of
+        training, and what happened to the preference pairs (those dropped or
+        cut short because of `max_length` are also logged as warnings).
+
+    Raises:
+        EmptyPreferenceDatasetError: Every pair is longer than `max_length`
+            and `drop_long_pairs` is set.
     """
-    from .dpo import launch_dpo
+    from .dataset import EmptyPreferenceDatasetError
+    from .dpo import launch_dpo, measure_pairs
 
     if gpu_memory is None:
         gpu_memory = visible_gpu_memory()
@@ -525,10 +622,36 @@ def run_dpo_training(
     log_dir = log_dir or checkpoints_dir
     pairs_path = pathlib.Path(log_dir) / PREFERENCE_PAIRS_FILE
     pairs_path.parent.mkdir(parents=True, exist_ok=True)
+    # every pair, including those that are dropped below
     dataset.to_json(str(pairs_path), lines=True, force_ascii=False)
 
+    hyperparameters = training_config.hyperparameters
+    measure_start = time.perf_counter()
+    dataset, pairs_info = select_pairs_that_fit(
+        dataset,
+        measure_pairs(dataset, model_dir),
+        max_length=hyperparameters.max_length,
+        drop_long_pairs=hyperparameters.drop_long_pairs,
+    )
+    measure_s = time.perf_counter() - measure_start
+    if len(dataset) == 0:
+        warn_about_pairs({**pairs_info, "pairs_trained": 0, "pairs_dropped": pairs_info["pairs"]})
+        raise EmptyPreferenceDatasetError(
+            f"Every preference pair has more than max_length ({hyperparameters.max_length}) tokens "
+            f"(the longest has {pairs_info['longest_pair_tokens']}): none is left to train on"
+        )
+
+    def build_report(result: Dict[str, Any]) -> TrainingReport:
+        trained = result.get("pairs") or {}
+        pairs = {**pairs_info, **trained}
+        if "pairs_trained" in trained:
+            pairs["pairs_dropped"] = pairs_info["pairs"] - trained["pairs_trained"]
+        report = TrainingReport(timings={"measure_pairs_s": measure_s, **(result.get("timings") or {})}, pairs=pairs)
+        warn_about_pairs(report.pairs)
+        return report
+
     if plan.strategy == "none":
-        timings = launch_dpo(
+        result = launch_dpo(
             log_dir=log_dir,
             use_cpu=use_cpu,
             dataset=dataset,
@@ -541,7 +664,7 @@ def run_dpo_training(
             logging_steps=training_config.logging_steps,
             save_epoch_checkpoints=training_config.save_epoch_checkpoints,
         )
-        return plan, timings
+        return plan, build_report(result)
 
     start = time.perf_counter()
     inputs_dir = pathlib.Path(checkpoints_dir) / INPUTS_DIR
@@ -563,7 +686,7 @@ def run_dpo_training(
         gradient_accumulation_steps=plan.batch.gradient_accumulation_steps,
         fsdp_config=training_config.distributed.fsdp_config,
         save_epoch_checkpoints=training_config.save_epoch_checkpoints,
-        timings_path=str(inputs_dir / TIMINGS_FILE),
+        report_path=str(inputs_dir / REPORT_FILE),
         use_cpu=use_cpu,
         log_dir=str(log_dir),
     )
@@ -579,10 +702,9 @@ def run_dpo_training(
     )
     total = time.perf_counter() - start
 
-    timings: Dict[str, float] = {}
-    timings_path = pathlib.Path(spec.timings_path)
-    if timings_path.exists():
-        timings.update(json.loads(timings_path.read_text()))
+    report_path = pathlib.Path(spec.report_path)
+    result = json.loads(report_path.read_text()) if report_path.exists() else {}
+    report = build_report(result)
     # includes starting the processes and importing the libraries
-    timings["total_s"] = total
-    return plan, timings
+    report.timings["total_s"] = total
+    return plan, report

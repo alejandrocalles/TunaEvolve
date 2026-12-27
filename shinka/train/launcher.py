@@ -112,8 +112,13 @@ class TunaEvolveLauncher:
             #       Training
             # ==================================================================
             start = time.perf_counter()
+            evotune = self.training_config.evotune
             try:
-                dataset = build_dpo_dataset(self.evolution_runner.db.get_all_programs())
+                dataset = build_dpo_dataset(
+                    self.evolution_runner.db.get_all_programs(),
+                    dataset_window=evotune.dataset_window,
+                    percentile_threshold_for_chosen_program=evotune.percentile_threshold_for_chosen_program,
+                )
             except EmptyPreferenceDatasetError:
                 logger.error(
                     f"Stopping after {self.evolution_runner.completed_generations}/{num_generations} "
@@ -125,23 +130,53 @@ class TunaEvolveLauncher:
             timings["preference_pairs"] = len(dataset)
 
             start = time.perf_counter()
-            plan, training_timings = run_dpo_training(
-                dataset=dataset,
-                model_dir=self._save_dir(period_index=period_index),
-                checkpoints_dir=self._base_checkpoints_dir(period_index=period_index + 1),
-                save_dir=self._save_dir(period_index=period_index + 1),
-                training_config=self.training_config,
-                log_dir=self._training_log_dir(period_index=period_index + 1),
-            )
+            try:
+                plan, report = run_dpo_training(
+                    dataset=dataset,
+                    model_dir=self._save_dir(period_index=period_index),
+                    checkpoints_dir=self._base_checkpoints_dir(period_index=period_index + 1),
+                    save_dir=self._save_dir(period_index=period_index + 1),
+                    training_config=self.training_config,
+                    log_dir=self._training_log_dir(period_index=period_index + 1),
+                )
+            except EmptyPreferenceDatasetError as error:
+                logger.error(
+                    f"Stopping after {self.evolution_runner.completed_generations}/{num_generations} "
+                    f"generations: no preference pair is left to train on in training period "
+                    f"{period_index + 1}: {error}"
+                )
+                self._record_timings(timings)
+                return
+            self._warn_if_latest_generations_untrained(period_index, report.pairs)
             gc.collect()
             torch.cuda.empty_cache()
             timings["training_s"] = time.perf_counter() - start
             timings["training_strategy"] = plan.strategy
             timings["training_processes"] = plan.num_processes
-            timings["training_phases_s"] = training_timings
+            timings["training_phases_s"] = report.timings
+            # how many pairs were trained on, dropped or truncated (max_length)
+            timings["training_pairs"] = report.pairs
             self._record_timings(timings)
             period_index += 1
     
+    def _warn_if_latest_generations_untrained(self, period_index: int, pairs: Dict[str, Any]) -> None:
+        """Warns if the training after evolution period `period_index` trains
+        on no pair of the generations of that period, e.g. because their
+        prompts grew longer than `max_length`."""
+        if "generations_trained" not in pairs:
+            return
+        per_period = self.training_config.evotune.num_generations_per_period
+        # generation 0 is evaluated before the first evolution period
+        first, last = period_index * per_period + 1, (period_index + 1) * per_period
+        if not set(range(first, last + 1)) & set(pairs["generations_trained"]):
+            available = sorted(set(range(first, last + 1)) & set(pairs.get("generations", [])))
+            logger.warning(
+                f"Training period {period_index + 1} trains on no preference pair of the last evolution period "
+                f"(generations {first}-{last}): "
+                + (f"the pairs of generation(s) {available} are dropped, see the warnings above"
+                   if available else "it produced no preference pair")
+            )
+
     def _clear_period_timings(self) -> None:
         """Removes the durations of a previous run from `PERIOD_TIMINGS_FILE`,
         so that the file only holds the periods of this run.

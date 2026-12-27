@@ -407,9 +407,10 @@ def test_run_dpo_training_starts_the_worker_with_the_plan(tmp_path, monkeypatch,
     def fake_run_worker(command, log_path, env=None, echo=True):
         commands.append((command, log_path))
         spec = WorkerSpec.load(command[-1])
-        pathlib.Path(spec.timings_path).write_text(json.dumps({"train_s": 1.0}))
+        pathlib.Path(spec.report_path).write_text(json.dumps({"timings": {"train_s": 1.0}, "pairs": {"pairs": 8}}))
 
     monkeypatch.setattr(distributed, "run_worker", fake_run_worker)
+    monkeypatch.setattr("shinka.train.dpo.measure_pairs", lambda dataset, model_dir: None)
     config = DPOTrainingConfig(
         model_id="model",
         base_output_dir=str(tmp_path),
@@ -418,7 +419,7 @@ def test_run_dpo_training_starts_the_worker_with_the_plan(tmp_path, monkeypatch,
         distributed=DistributedConfig(strategy="auto", fsdp_config={"cpu_offload": True}),
     )
     checkpoints = tmp_path / "checkpoints_for_period_1"
-    plan, timings = distributed.run_dpo_training(
+    plan, report = distributed.run_dpo_training(
         dataset=tiny_preference_dataset,
         model_dir=str(tmp_path / "model"),
         checkpoints_dir=str(checkpoints),
@@ -436,7 +437,9 @@ def test_run_dpo_training_starts_the_worker_with_the_plan(tmp_path, monkeypatch,
     import datasets
 
     assert len(datasets.load_from_disk(spec.dataset_dir)) == len(tiny_preference_dataset)
-    assert timings["train_s"] == 1.0 and timings["total_s"] >= 0
+    assert report.timings["train_s"] == 1.0 and report.timings["total_s"] >= 0
+    # what the main process knows (lengths unknown here), with what the workers report
+    assert report.pairs["pairs"] == 8 and report.pairs["pairs_too_long"] is None
 
 
 # ==============================================================================
@@ -463,7 +466,8 @@ def test_use_cpu_reaches_training_in_this_process(tmp_path, monkeypatch, tiny_pr
     from shinka.train.configuration import DPOTrainingConfig
 
     calls = []
-    monkeypatch.setattr(dpo, "launch_dpo", lambda **kwargs: calls.append(kwargs) or {})
+    monkeypatch.setattr(dpo, "launch_dpo", lambda **kwargs: calls.append(kwargs) or {"timings": {}, "pairs": {}})
+    monkeypatch.setattr(dpo, "measure_pairs", lambda dataset, model_dir: None)
     config = DPOTrainingConfig(model_id="model", base_output_dir=str(tmp_path))
     plan, _ = distributed.run_dpo_training(
         dataset=tiny_preference_dataset,

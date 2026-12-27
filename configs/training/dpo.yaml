@@ -10,6 +10,8 @@ training_config:
     _target_: shinka.train.configuration.EvoTuneConfig
     training_enabled: true
     num_generations_per_period: 2
+    dataset_window: null
+    percentile_threshold_for_chosen_program: null
 
   hyperparameters:
     _target_: shinka.train.configuration.DPOHyperparameters
@@ -20,8 +22,9 @@ training_config:
     epochs: 3
     lr_scheduler: "cosine"
     warmup_ratio: 0.1
-    max_length: 2048
+    max_length: 8192
     precompute_ref_log_probs: true
+    drop_long_pairs: true
 
   hardware:
     _target_: shinka.train.configuration.HardwareConfig

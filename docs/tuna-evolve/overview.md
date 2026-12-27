@@ -69,6 +69,8 @@ training_config:
     _target_: shinka.train.configuration.EvoTuneConfig
     training_enabled: true                                 # whether training is enabled
     num_generations_per_period: 2                          # the number of program generations between each training period
+    dataset_window: null                                   # if set, only train on the pairs of the last N generations
+    percentile_threshold_for_chosen_program: null          # if set (in [0, 1]), drop the pairs whose chosen program scores below this percentile
 
   hyperparameters:                                         # parameters specific to DPO training
     _target_: shinka.train.configuration.DPOHyperparameters
@@ -79,8 +81,9 @@ training_config:
     epochs: 3
     lr_scheduler: "cosine"
     warmup_ratio: 0.1
-    max_length: 2048
+    max_length: 8192
     precompute_ref_log_probs: true                         # compute the reference log-probs once, before training, instead of at every step
+    drop_long_pairs: true                                  # drop the pairs longer than max_length, rather than train on cut replies
 
   hardware:                                                # parameters related to hardware/precision
     _target_: shinka.train.configuration.HardwareConfig
@@ -124,6 +127,29 @@ which reads a value below 1 as a fraction of the training steps.
 [`LoraConfig` documentation](https://huggingface.co/docs/peft/en/package_reference/lora)
 from HuggingFace's `peft` package.
 
+- The preference dataset of a training period is built from every program
+of the database, unless `evotune.dataset_window` limits it to the last N
+generations. With `evotune.percentile_threshold_for_chosen_program`, the pairs
+whose chosen program scores below that percentile of the scores of the correct
+programs (of the window, if set) are dropped. Incorrect programs don't count
+in the percentile: their scores (often 0) aren't comparable.
+
+- `max_length` is the most tokens of a preference pair the trainer uses: the
+prompt (system message included) and the longer reply. With
+`drop_long_pairs: true`, the pairs longer than that are dropped before
+training (the dataset is tokenized once more to measure them). With `false`,
+the trainer drops those whose prompt alone has `max_length` tokens or more,
+and trains on the others with their replies cut to fit: DPO then compares
+only the start of the two replies. The prompts grow as evolution goes on
+(programs get longer, and the prompt includes other programs as inspiration,
+see `num_archive_inspirations` and `num_top_k_inspirations` in the database
+configuration), so a `max_length` that fits the first generations can leave
+out every pair of the later ones. Each training period logs a warning with
+the number of pairs dropped or cut and the length of the longest pair, and
+another if it trains on no pair of the last evolution period; the numbers are
+in `period_timings.jsonl` (`training_pairs`). If no pair is left, the run
+stops, as when no pair can be built.
+
 - `precompute_ref_log_probs` saves a forward pass of the reference model per
 step from the second epoch on. It isn't supported with FSDP and LoRA, where
 it is turned off with a warning.
@@ -162,7 +188,8 @@ taking the logs with them:
 ```
 training_logs/
 ├── period_timings.jsonl      # the duration of each phase of every period (vLLM start-up,
-│                             # evolution, dataset, training and its phases), one per line
+│                             # evolution, dataset, training and its phases), one per line,
+│                             # and the preference pairs trained on, dropped or cut short
 └── period_01/                # the training of the model of checkpoints_for_period_01, served
     │                         # in evolution period 01 (whose vLLM logs are in vllm_logs/period_01)
     ├── preference_pairs.jsonl  # the preference dataset, one pair per line

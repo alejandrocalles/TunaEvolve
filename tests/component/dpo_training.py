@@ -154,7 +154,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--gradient-accumulation-steps", type=int, default=2)
-    parser.add_argument("--max-length", type=int, default=2048)
+    parser.add_argument("--max-length", type=int, default=8192, help="Max tokens of prompt + response in training")
     parser.add_argument("--lora", action=argparse.BooleanOptionalAction, default=True, help="Train LoRA adapters")
     parser.add_argument("--precision", choices=["bf16", "fp16", "fp32"], default="bf16", help="Training precision")
     parser.add_argument(
@@ -200,6 +200,25 @@ def parse_args() -> argparse.Namespace:
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Save a checkpoint at the end of every epoch",
+    )
+    parser.add_argument(
+        "--dataset-window",
+        type=int,
+        default=None,
+        help="Only train on the pairs of the last N generations (EvoTuneConfig.dataset_window; default: all)",
+    )
+    parser.add_argument(
+        "--chosen-percentile",
+        type=float,
+        default=None,
+        help="Drop the pairs whose chosen program scores below this percentile, in [0, 1], of the correct programs "
+             "(EvoTuneConfig.percentile_threshold_for_chosen_program; default: keep every pair)",
+    )
+    parser.add_argument(
+        "--drop-long-pairs",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Drop the pairs longer than --max-length before training, rather than train on cut replies",
     )
     parser.add_argument("--serve", action="store_true", help="Serve the final model with vLLM and query it")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9, help="For --serve")
@@ -254,6 +273,7 @@ def main() -> None:
         warmup_ratio=0.1,
         max_length=args.max_length,
         precompute_ref_log_probs=args.precompute_ref,
+        drop_long_pairs=args.drop_long_pairs,
     )
     hardware = HardwareConfig(
         fp16=args.precision == "fp16",
@@ -279,7 +299,12 @@ def main() -> None:
     #       Dataset
     # ==========================================================================
     programs = load_preference_programs(args.preferences)
-    dataset = build_dpo_dataset(programs, save_path=output_dir / "dataset")
+    dataset = build_dpo_dataset(
+        programs,
+        save_path=output_dir / "dataset",
+        dataset_window=args.dataset_window,
+        percentile_threshold_for_chosen_program=args.chosen_percentile,
+    )
     first_replies = {
         p.metadata["llm_result"]["new_msg_history"][1]["content"]
         for p in programs if p.metadata.get("llm_result")
@@ -322,7 +347,7 @@ def main() -> None:
         log_dir = output_dir / "training_logs" / f"period_{period}"
         logger.info(f"Training period {period}: {model_dir} -> {save_dir} (logs: {log_dir})")
         start = time.time()
-        plan, timings = run_dpo_training(
+        plan, report = run_dpo_training(
             dataset=dataset,
             model_dir=str(model_dir),
             checkpoints_dir=str(checkpoints_dir),
@@ -331,10 +356,18 @@ def main() -> None:
             log_dir=str(log_dir),
         )
         elapsed = time.time() - start
-        timings_per_period.append({"period": period, "strategy": plan.strategy, "total_s": elapsed, **timings})
+        timings_per_period.append(
+            {"period": period, "strategy": plan.strategy, "total_s": elapsed, **report.timings, "pairs": report.pairs}
+        )
         logger.info(
             f"Period {period} took {elapsed:.0f}s with {plan.describe()}; phases: "
-            + ", ".join(f"{name} {value:.0f}s" for name, value in timings.items())
+            + ", ".join(f"{name} {value:.0f}s" for name, value in report.timings.items())
+        )
+        checks.check(
+            f"period {period}: every preference pair is trained on, none cut short (max_length {args.max_length})",
+            report.pairs.get("pairs_trained") == len(dataset)
+            and report.pairs.get("pairs_truncated") == 0,
+            f"pairs: {report.pairs}",
         )
         log_training_metrics(log_dir)
         records = {"trainer_state.json", "training_args.json", "preference_pairs.jsonl"}
