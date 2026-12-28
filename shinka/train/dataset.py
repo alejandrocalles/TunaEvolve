@@ -60,14 +60,15 @@ def chosen_score_threshold(programs: List[database.Program], percentile: Optiona
     with linear interpolation, or `None` if `percentile` is `None` or no
     program is correct.
 
-    Only correct programs count: chosen programs are always correct, and
-    the scores of incorrect programs (often 0) aren't comparable to theirs.
+    Only correct programs count: they are the only ones with a score
+    (incorrect or failed programs have none), and chosen programs are always
+    correct.
     """
     if percentile is None:
         return None
     scores = sorted(
         program.combined_score for program in programs
-        if program.correct and program.combined_score is not None and math.isfinite(program.combined_score)
+        if program.correct and program.combined_score is not None
     )
     if not scores:
         return None
@@ -161,8 +162,14 @@ def build_dpo_dataset(
             check_same_prompt(gen_id, final_samples + failed_first_samples)
 
             # separate the samples by correctness
-            correct_samples = [s for s in final_samples if s.program.correct]
-            rejected_samples = [s for s in final_samples if not s.program.correct] + failed_first_samples
+            correct_samples: List[Sample] = []
+            rejected_samples: List[Sample] = []
+            for sample in final_samples:
+                if sample.program.correct and sample.program.combined_score is not None:
+                    correct_samples.append(sample)
+                else:
+                    rejected_samples.append(sample)
+            rejected_samples += failed_first_samples
 
             logger.info(
                 f"Gen {gen_id} has {len(correct_samples)} correct sample(s), "

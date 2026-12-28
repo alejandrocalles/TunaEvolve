@@ -136,7 +136,7 @@ def load_preference_programs(name: str) -> List[Any]:
                 generation=generation["generation"],
                 branch_id=branch_id,
                 correct=branch["correct"],
-                combined_score=float(branch["combined_score"]),
+                combined_score=branch.get("combined_score"),  # null for an incorrect program
                 metadata=metadata,
             ))
     return programs

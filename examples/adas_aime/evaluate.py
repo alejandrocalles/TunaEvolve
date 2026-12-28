@@ -40,7 +40,7 @@ def default_aggregate_metrics(
         metrics = {
             "public": public_metrics,
             "private": private_metrics,
-            "combined_score": 0.0,
+            "combined_score": None,
             "text_feedback": "",
         }
         return metrics

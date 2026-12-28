@@ -22,6 +22,9 @@ class ProcessWithLogging:
         self.process = process
         self.log_files = log_files
         self.log_threads = log_threads
+        # why the process was killed, if it was (see `termination()`)
+        self.timed_out = False
+        self.cancelled = False
 
     def __getattr__(self, name):
         """Delegate attribute access to the wrapped process."""
@@ -34,6 +37,21 @@ class ProcessWithLogging:
     def __repr__(self):
         """Return a detailed string representation."""
         return f"ProcessWithLogging(PID: {self.process.pid}, returncode: {self.process.returncode})"
+
+    def kill_for_timeout(self) -> None:
+        """Kills the process because it ran past its time limit."""
+        self.timed_out = True
+        self.process.kill()
+
+    def cancel(self) -> None:
+        """Kills the process because its job was cancelled."""
+        self.cancelled = True
+        self.process.kill()
+
+    def termination(self) -> dict:
+        """Whether the process was killed for its time limit or cancelled.
+        Both are known (never `None`) for a local process."""
+        return {"timed_out": self.timed_out, "cancelled": self.cancelled}
 
     def cleanup_logging(self):
         """Clean up logging threads and files."""
@@ -167,7 +185,7 @@ def monitor(
                 logger.info(
                     f"Process {process.pid} exceeded timeout of {timeout}. Killing."
                 )
-            process.kill()
+            process.kill_for_timeout()
             break
 
         if verbose:
@@ -181,4 +199,6 @@ def monitor(
     if verbose:
         logger.info(f"Process {process.pid} completed with return code: {return_code}")
 
-    return load_results(results_dir)
+    results = load_results(results_dir)
+    results.update(process.termination())
+    return results

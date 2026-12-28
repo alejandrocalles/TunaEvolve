@@ -4332,6 +4332,7 @@ ${'='.repeat(80)}
                 <p><strong>ID:</strong> <span style="font-family: monospace;">${data.id}</span></p>
                 <p><strong>Parent ID:</strong> <span style="font-family: monospace;">${data.parent_id || 'None'}</span></p>
                 <p><strong>Score:</strong> <span class="${getScoreClass(score)}">${formatScore(score)}</span></p>
+                ${formatEvaluationFailure(data)}
                 ${data.error ? `<p><strong>Error:</strong> <span class="metric-bad">${data.error}</span></p>` : ''}
             `;
             
@@ -4446,6 +4447,7 @@ ${'='.repeat(80)}
                     <div class="details-section">
                         <h5>Performance Score</h5>
                         <p><strong>Combined Score:</strong> ${formatScore(data.combined_score)}</p>
+                        ${formatEvaluationFailure(data)}
                     </div>
                     <div class="details-section">
                         <h5>Public Metrics</h5>
@@ -4816,7 +4818,30 @@ ${'='.repeat(80)}
             return "metric-good";
         }
 
-        // Format score for display
+        // Why a program has no score: the evaluation outcome recorded by the
+        // runner in its metadata (status: ok, invalid, no_result, timeout,
+        // timeout_suspected or cancelled, and the error text). Empty for a
+        // scored program.
+        function formatEvaluationFailure(data) {
+            const evaluation = data && data.metadata && data.metadata.evaluation;
+            if (!evaluation || evaluation.status === 'ok') {
+                return '';
+            }
+            const labels = {
+                invalid: 'Invalid',
+                no_result: 'No result',
+                timeout: 'Timeout',
+                timeout_suspected: 'Timeout suspected',
+                cancelled: 'Cancelled',
+            };
+            const label = labels[evaluation.status] || String(evaluation.status);
+            const error = evaluation.error
+                ? ` <span class="metric-bad">${escapeHtml(String(evaluation.error))}</span>`
+                : '';
+            return `<p><strong>Evaluation:</strong> <span class="metric-bad">${escapeHtml(label)}</span>${error}</p>`;
+        }
+
+        // Format score for display (programs that failed evaluation have none)
         function formatScore(score) {
             if (score === null || score === undefined) {
                 return "N/A";
@@ -7637,7 +7662,7 @@ ${'='.repeat(80)}
 
             statsGroup.append("text")
                 .attr("y", 16).attr("text-anchor", "middle").style("font-size", "8px").style("fill", "#666")
-                .text(d => `Best: ${d.bestScore ? d.bestScore.toFixed(2) : 'N/A'}`);
+                .text(d => `Best: ${d.bestScore != null ? d.bestScore.toFixed(2) : 'N/A'}`);
 
             // --- SUMMARY LOGIC ---
             const allProgramMigrations = [];
@@ -7730,8 +7755,8 @@ ${'='.repeat(80)}
                 bestNode = correctNodes.reduce((best, current) => (current.combined_score > best.combined_score) ? current : best);
             } else {
                 bestNode = data.reduce((best, current) => {
-                    const currentScore = current.combined_score ? current.combined_score : -Infinity;
-                    const bestScore = best.combined_score ? best.combined_score : -Infinity;
+                    const currentScore = current.combined_score ?? -Infinity;
+                    const bestScore = best.combined_score ?? -Infinity;
                     return (currentScore > bestScore) ? current : best;
                 }, { combined_score: -Infinity });
             }

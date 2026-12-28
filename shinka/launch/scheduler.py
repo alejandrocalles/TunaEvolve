@@ -197,11 +197,22 @@ class JobScheduler:
         end_time = time.time()
         rtime = end_time - start_time
 
-        # Ensure results is not None
+        # Ensure results is not None (without faking any result)
         if results is None:
-            results = {"correct": {"correct": False}, "metrics": {}}
+            results = {
+                "correct": None,
+                "metrics": None,
+                "timed_out": None,
+                "cancelled": None,
+            }
 
         return results, rtime
+
+    @property
+    def time_limit_seconds(self) -> Optional[int]:
+        """The time limit of an evaluation job, if any."""
+        limit = getattr(self.config, "time", None)
+        return parse_time_to_seconds(limit) if limit else None
 
     def submit_async(
         self, exec_fname_t: str, results_dir_t: str
@@ -266,7 +277,7 @@ class JobScheduler:
                                 f"timeout of {self.config.time}. Killing. "
                                 f"=> Gen. {job.generation}"
                             )
-                        job.job_id.kill()
+                        job.job_id.kill_for_timeout()
                         return False
 
                 # More robust status checking with exception handling
@@ -365,7 +376,7 @@ class JobScheduler:
                 else:
                     # For local jobs, kill the process
                     if isinstance(job_id, ProcessWithLogging):
-                        job_id.kill()
+                        job_id.cancel()
                         return True
                 return False
             except Exception as e:

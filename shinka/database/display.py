@@ -2,14 +2,32 @@ import json
 import logging
 import time
 import numpy as np
-from typing import Optional, Callable, Any
+from typing import Optional, Callable, Any, Dict
 import rich.box  # type: ignore
 import rich  # type: ignore
 from rich.columns import Columns as RichColumns  # type: ignore
 from rich.console import Console as RichConsole  # type: ignore
 from rich.table import Table as RichTable  # type: ignore
 
+from .evaluation import (
+    STATUS_CANCELLED,
+    STATUS_INVALID,
+    STATUS_NO_RESULT,
+    STATUS_TIMEOUT,
+    STATUS_TIMEOUT_SUSPECTED,
+    evaluation_status,
+)
+
 logger = logging.getLogger(__name__)
+
+# short labels of the evaluation outcomes that leave a program without score
+_FAILURE_LABELS = {
+    STATUS_INVALID: "Invalid",
+    STATUS_NO_RESULT: "No result",
+    STATUS_TIMEOUT: "Timeout",
+    STATUS_TIMEOUT_SUSPECTED: "Timeout?",
+    STATUS_CANCELLED: "Cancelled",
+}
 
 
 class DatabaseDisplay:
@@ -85,11 +103,13 @@ class DatabaseDisplay:
         table.add_column("Cost", style="green", justify="right", width=7)
         table.add_column("Time", style="blue", justify="right", width=5)
 
-        # Correctness with color coding
+        # Correctness with color coding (and why an incorrect program has no score)
         if program.correct:
             status_display = "[bold green]✓ Correct[/bold green]"
         else:
-            status_display = "[bold red]✗ Incorrect[/bold red]"
+            status = evaluation_status(program.metadata)
+            label = _FAILURE_LABELS.get(status, "Incorrect")
+            status_display = f"[bold red]✗ {label}[/bold red]"
 
         # Get combined score with color coding
         score_display = "[dim]N/A[/dim]"
@@ -166,9 +186,10 @@ class DatabaseDisplay:
         total_meta_cost = 0
         total_compute_time = 0
         avg_score = 0.0
-        best_score = 0.0  # Initialize best_score
         num_with_scores = 0
         all_scores = []
+        # evaluation outcomes of the programs without a score
+        failure_counts: Dict[str, int] = {}
         if self.cursor:  # Ensure cursor is not None
             query = "SELECT metadata, combined_score FROM programs"
             self.cursor.execute(query)
@@ -189,11 +210,16 @@ class DatabaseDisplay:
                 if row["combined_score"] is not None:
                     score = float(row["combined_score"])
                     avg_score += score
-                    if score > best_score:  # Update if current score is higher
-                        best_score = score
                     num_with_scores += 1
                     all_scores.append(score)
-        median_score = np.median(all_scores)
+                else:
+                    status = evaluation_status(
+                        json.loads(row["metadata"] or "{}")
+                    ) or "unknown"
+                    failure_counts[status] = failure_counts.get(status, 0) + 1
+        # no score is not a score of 0: only the programs with a score count
+        best_score = max(all_scores) if all_scores else None
+        median_score = float(np.median(all_scores)) if all_scores else None
 
         # Table 1: Summary Table
         summary_table = RichTable(
@@ -228,6 +254,14 @@ class DatabaseDisplay:
             f"[bold]{correct_programs}[/bold] / {total_programs} "
             f"({correct_percentage:.0f}%)",
         )
+        # programs without score, by evaluation outcome
+        for status, count in sorted(failure_counts.items()):
+            summary_table.add_row(
+                f"✗ {_FAILURE_LABELS.get(status, status)}",
+                f"{count} ({count / total_programs * 100:.0f}%)"
+                if total_programs > 0
+                else str(count),
+            )
 
         # Archive info
         self.cursor.execute("SELECT COUNT(*) FROM archive")

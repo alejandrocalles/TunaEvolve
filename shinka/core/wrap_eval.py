@@ -7,7 +7,9 @@ import pickle
 from typing import Callable, Any, Dict, List, Tuple, Optional
 
 DEFAULT_METRICS_ON_ERROR = {
-    "combined_score": 0.0,
+    # a failed evaluation has no score: any made-up value (such as 0.0) could
+    # look like a good program, depending on the range of the objective
+    "combined_score": None,
     "execution_time_mean": 0.0,
     "execution_time_std": 0.0,
     "num_successful_runs": 0,

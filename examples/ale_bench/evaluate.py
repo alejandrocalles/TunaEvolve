@@ -150,7 +150,7 @@ def main(program_path: str, results_dir: str, problem_id: str) -> None:
         print(f"Evaluation failed completely: {str(e)}")
         print(traceback.format_exc())
         metrics = {
-            "combined_score": 0.0,
+            "combined_score": None,
             "public": {"judge_result": "REJECTED"},
             "private": {
                 "private_rank": 0,

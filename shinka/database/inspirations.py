@@ -2,6 +2,7 @@ import logging
 import sqlite3
 from abc import ABC, abstractmethod
 from typing import Optional, Callable, Any, List, Set
+from .evaluation import format_score
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class ArchiveInspirationSelector(ContextSelectorStrategy):
                 SELECT p.id FROM programs p
                 JOIN archive a ON p.id = a.program_id
                 WHERE p.island_idx = ? AND p.correct = 1
+                    AND p.combined_score IS NOT NULL
                 ORDER BY p.combined_score DESC
                 LIMIT ?
                 """,
@@ -129,7 +131,7 @@ class ArchiveInspirationSelector(ContextSelectorStrategy):
         if inspirations:
             inspiration_details = [
                 f"{p.id} (Gen: {p.generation}, "
-                f"Score: {p.combined_score or 0.0:.4f}, "
+                f"Score: {format_score(p.combined_score)}, "
                 f"Island: {p.island_idx})"
                 for p in inspirations
             ]
@@ -208,21 +210,17 @@ class TopKInspirationSelector(ContextSelectorStrategy):
         archive_programs = [
             self.program_from_row(row) for row in archive_rows if self.program_from_row
         ]
-        archive_programs = [p for p in archive_programs if p]
+        # only programs with a score can be ranked (correct programs have one)
+        archive_programs = [
+            p for p in archive_programs if p and p.combined_score is not None
+        ]
 
         if not archive_programs:
             return []
 
-        # Sort by performance - prioritize combined_score, then average metrics
-        def sort_key(prog: Any) -> float:
-            if prog.combined_score is not None:
-                return prog.combined_score
-            elif prog.public_metrics:
-                return sum(prog.public_metrics.values()) / len(prog.public_metrics)
-            else:
-                return -float("inf")
-
-        sorted_programs = sorted(archive_programs, key=sort_key, reverse=True)
+        sorted_programs = sorted(
+            archive_programs, key=lambda prog: prog.combined_score, reverse=True
+        )
 
         # Return top-k programs
         top_k = sorted_programs[:k]
@@ -230,7 +228,7 @@ class TopKInspirationSelector(ContextSelectorStrategy):
         if top_k:
             inspiration_details = [
                 f"{p.id} (Gen: {p.generation}, "
-                f"Score: {p.combined_score or 0.0:.4f}, "
+                f"Score: {format_score(p.combined_score)}, "
                 f"Island: {p.island_idx})"
                 for p in top_k
             ]

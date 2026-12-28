@@ -441,6 +441,48 @@ def get_job_status(job_id: str) -> Optional[str]:
         return None
 
 
+SACCT_ATTEMPTS = 3
+SACCT_RETRY_SECONDS = 2.0
+
+
+def get_job_end_state(job_id: str) -> Optional[str]:
+    """The final state of a finished Slurm job according to `sacct`
+    (`COMPLETED`, `FAILED`, `TIMEOUT`, `CANCELLED`, ...), or `None` if it is
+    unknown: a local job, `sacct` missing or failing (job accounting is not
+    enabled on every cluster), or no record yet. `sacct` may lag behind the
+    end of a job, so an empty answer is retried a few times."""
+    if job_id.startswith("local-"):
+        return None
+    for attempt in range(SACCT_ATTEMPTS):
+        try:
+            result = subprocess.run(
+                ["sacct", "-j", str(job_id), "--noheader", "--allocations",
+                 "--parsable2", "--format=State"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            logger.debug(f"sacct is unavailable for job {job_id}: {e}")
+            return None
+        lines = result.stdout.strip().splitlines()
+        if lines and lines[0].strip():
+            # e.g. "CANCELLED by 1234": keep the state only
+            return lines[0].split()[0].upper()
+        if attempt + 1 < SACCT_ATTEMPTS:
+            time.sleep(SACCT_RETRY_SECONDS)
+    return None
+
+
+def termination_from_state(state: Optional[str]) -> dict:
+    """Whether a job was killed for its time limit or cancelled, from its
+    final Slurm state: both `None` if the state is unknown."""
+    if state is None:
+        return {"timed_out": None, "cancelled": None}
+    return {"timed_out": state == "TIMEOUT", "cancelled": state == "CANCELLED"}
+
+
 def monitor(job_id, results_dir=None, poll_interval=10, verbose: bool = False):
     """
     Monitor a Slurm job until completion and load its results.
@@ -468,4 +510,6 @@ def monitor(job_id, results_dir=None, poll_interval=10, verbose: bool = False):
         time.sleep(poll_interval)
 
     if results_dir is not None:
-        return load_results(results_dir)
+        results = load_results(results_dir)
+        results.update(termination_from_state(get_job_end_state(str(job_id))))
+        return results

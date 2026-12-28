@@ -3,7 +3,7 @@ import numpy as np
 from shinka.database import Program
 from shinka.prompts import (
     construct_eval_history_msg,
-    perf_str,
+    program_perf_str,
     format_text_feedback_section,
     BASE_SYSTEM_MSG,
     DIFF_SYS_FORMAT,
@@ -133,27 +133,21 @@ class PromptSampler:
             iter_msg = DIFF_ITER_MSG.format(
                 language=self.language,
                 code_content=parent.code,
-                performance_metrics=perf_str(
-                    parent.combined_score, parent.public_metrics
-                ),
+                performance_metrics=program_perf_str(parent),
                 text_feedback_section=text_feedback_section,
             )
         elif patch_type == "full":
             iter_msg = FULL_ITER_MSG.format(
                 language=self.language,
                 code_content=parent.code,
-                performance_metrics=perf_str(
-                    parent.combined_score, parent.public_metrics
-                ),
+                performance_metrics=program_perf_str(parent),
                 text_feedback_section=text_feedback_section,
             )
         elif patch_type == "cross":
             iter_msg = CROSS_ITER_MSG.format(
                 language=self.language,
                 code_content=parent.code,
-                performance_metrics=perf_str(
-                    parent.combined_score, parent.public_metrics
-                ),
+                performance_metrics=program_perf_str(parent),
                 text_feedback_section=text_feedback_section,
             )
             iter_msg += "\n\n" + get_cross_component(

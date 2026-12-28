@@ -4,6 +4,7 @@ import sqlite3
 from abc import ABC, abstractmethod
 from typing import Optional, Callable, Any
 import numpy as np  # type: ignore
+from .evaluation import format_score
 
 logger = logging.getLogger(__name__)
 
@@ -125,16 +126,18 @@ class PowerLawSamplingStrategy(ParentSamplingStrategy):
 
                     # Fetch Program objects. This could be slow if archive is huge.
                     # Consider optimizing if performance becomes an issue.
+                    # only programs with a score can be ranked (the archive
+                    # should only hold correct programs, which have one)
                     archived_programs = []
                     for prog_id in archived_program_ids:
                         prog = self.get_program(prog_id)
-                        if prog:
+                        if prog and prog.combined_score is not None:
                             archived_programs.append(prog)
 
                     if archived_programs:
                         # Sort by combined_score descending (best first)
                         archived_programs.sort(
-                            key=lambda p: p.combined_score or 0.0, reverse=True
+                            key=lambda p: p.combined_score, reverse=True
                         )
                         logger.info(
                             f"Island {self.island_idx} => Archived program scores: {[p.combined_score for p in archived_programs]}"
@@ -148,7 +151,7 @@ class PowerLawSamplingStrategy(ParentSamplingStrategy):
                         logger.info(
                             f"Exploitation: Sampled from archive: {pid} "
                             f"(Gen: {selected_prog.generation}, "
-                            f"Score: {selected_prog.combined_score or 0.0:.4f}, "
+                            f"Score: {format_score(selected_prog.combined_score)}, "
                             f"Island: {selected_prog.island_idx})"
                         )
 
@@ -157,14 +160,15 @@ class PowerLawSamplingStrategy(ParentSamplingStrategy):
             if self.island_idx is not None:
                 self.cursor.execute(
                     """SELECT p.id FROM programs p
-                       WHERE p.correct = 1 AND p.island_idx = ?
+                       WHERE p.correct = 1 AND p.combined_score IS NOT NULL
+                           AND p.island_idx = ?
                        ORDER BY p.combined_score DESC""",
                     (self.island_idx,),
                 )
             else:
                 self.cursor.execute(
                     """SELECT p.id FROM programs p
-                       WHERE p.correct = 1
+                       WHERE p.correct = 1 AND p.combined_score IS NOT NULL
                        ORDER BY p.combined_score DESC"""
                 )
             correct_rows = self.cursor.fetchall()
@@ -188,7 +192,7 @@ class PowerLawSamplingStrategy(ParentSamplingStrategy):
                     logger.info(
                         f"Exploration: Sampled from all correct: {pid} "
                         f"(Gen: {selected_prog.generation}, "
-                        f"Score: {selected_prog.combined_score or 0.0:.4f}, "
+                        f"Score: {format_score(selected_prog.combined_score)}, "
                         f"Island: {selected_prog.island_idx})"
                     )
 
@@ -214,10 +218,10 @@ class PowerLawSamplingStrategy(ParentSamplingStrategy):
                     pid = row["id"]
                     prog = self.get_program(pid)
                     if prog:
-                        score = prog.combined_score or 0.0
                         logger.info(
                             f"Exploration: Sampled from island {idx}: {pid} "
-                            f"(Gen: {prog.generation}, Score: {score:.4f})"
+                            f"(Gen: {prog.generation}, "
+                            f"Score: {format_score(prog.combined_score)})"
                         )
 
         # Fallbacks (only correct programs)
@@ -234,10 +238,10 @@ class PowerLawSamplingStrategy(ParentSamplingStrategy):
                     )
                 ):
                     pid = self.best_program_id
-                    score = best_prog.combined_score or 0.0
                     logger.info(
                         f"Exploitation: Return best program: {pid} "
-                        f"(Gen: {best_prog.generation}, Score: {score:.4f})"
+                        f"(Gen: {best_prog.generation}, "
+                        f"Score: {format_score(best_prog.combined_score)})"
                     )
 
         # Final fallback: any correct program
@@ -282,7 +286,8 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
                 SELECT p.*
                 FROM programs p
                 JOIN archive a ON p.id = a.program_id
-                WHERE p.correct = 1 AND p.island_idx = ?
+                WHERE p.correct = 1 AND p.combined_score IS NOT NULL
+                    AND p.island_idx = ?
                 """,
                 (self.island_idx,),
             )
@@ -292,7 +297,7 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
                 SELECT p.*
                 FROM programs p
                 JOIN archive a ON p.id = a.program_id
-                WHERE p.correct = 1
+                WHERE p.correct = 1 AND p.combined_score IS NOT NULL
                 """
             )
         archive_rows = self.cursor.fetchall()
@@ -376,7 +381,7 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
                         setattr(self, key, value)
                     # Ensure required attributes exist
                     if not hasattr(self, "combined_score"):
-                        self.combined_score = 0.0
+                        self.combined_score = None
                     if not hasattr(self, "children_count"):
                         self.children_count = 0
                     if not hasattr(self, "correct"):
@@ -387,7 +392,7 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
             eligible_programs.append(SimpleProgram(p_dict))
 
         # Calculate baseline performance (alpha_0) as the median
-        scores = [p.combined_score or 0.0 for p in eligible_programs]
+        scores = [p.combined_score for p in eligible_programs]
         alpha_0 = np.median(scores) if scores else 0.0
 
         # Calculate scale-robust normalization factor
@@ -403,7 +408,7 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
 
         for i, p in enumerate(eligible_programs):
             # performance (alpha_i) from combined_score
-            alpha_i = p.combined_score or 0.0
+            alpha_i = p.combined_score
             # children count (n_i)
             n_i = p.children_count
 
@@ -447,7 +452,7 @@ class WeightedSamplingStrategy(ParentSamplingStrategy):
         logger.info(
             f"Sampled parent {selected_parent.id} "
             f"(Gen: {selected_parent.generation}, "
-            f"Score: {selected_parent.combined_score or 0.0:.4f}, "
+            f"Score: {format_score(selected_parent.combined_score)}, "
             f"Children: {selected_parent.children_count}, "
             f"Island: {selected_parent.island_idx})"
         )
@@ -496,7 +501,7 @@ class BeamSearchSamplingStrategy(ParentSamplingStrategy):
                     logger.info(
                         f"Beam search: Selected new parent {self.beam_search_parent_id} "
                         f"(Gen: {best_program.generation}, "
-                        f"Score: {best_program.combined_score or 0.0:.4f})"
+                        f"Score: {format_score(best_program.combined_score)})"
                     )
 
         # Use the current beam search parent
@@ -529,7 +534,7 @@ class BeamSearchSamplingStrategy(ParentSamplingStrategy):
                             logger.info(
                                 f"Beam search: Switch to new parent {self.beam_search_parent_id} "
                                 f"(Gen: {best_program.generation}, "
-                                f"Score: {best_program.combined_score or 0.0:.4f})"
+                                f"Score: {format_score(best_program.combined_score)})"
                             )
                             return best_program
 
@@ -572,7 +577,7 @@ class BestOfNSamplingStrategy(ParentSamplingStrategy):
                 logger.info(
                     f"Best-of-N: Selected initial program {pid} "
                     f"(Gen: {prog.generation}, "
-                    f"Score: {prog.combined_score or 0.0:.4f}, "
+                    f"Score: {format_score(prog.combined_score)}, "
                     f"Island: {prog.island_idx})"
                 )
                 return prog
@@ -603,7 +608,7 @@ class BestOfNSamplingStrategy(ParentSamplingStrategy):
                 logger.info(
                     f"Best-of-N: Fallback to earliest correct program {pid} "
                     f"(Gen: {prog.generation}, "
-                    f"Score: {prog.combined_score or 0.0:.4f}, "
+                    f"Score: {format_score(prog.combined_score)}, "
                     f"Island: {prog.island_idx})"
                 )
                 return prog

@@ -321,11 +321,13 @@ def report(runner, recorder: QueryRecorder, args: argparse.Namespace, output_dir
             "first_reply_status": metadata.get("first_reply_status"),
             "correct": bool(p.correct),
             "score": p.combined_score,
+            "evaluation": (metadata.get("evaluation") or {}).get("status"),
             "error": metadata.get("error_attempt"),
         })
     logger.info("Programs (attempt = patch attempt of the valid patch, 0 = no valid patch):\n" + "\n".join(
         f"  gen {r['generation']} branch {r['branch']}: {r['patch_type']:<5} attempt={r['patch_attempt']} "
-        f"first_reply={r['first_reply_status']} correct={r['correct']} score={r['score']:.4f}"
+        f"first_reply={r['first_reply_status']} correct={r['correct']} evaluation={r['evaluation']} "
+        f"score={'none' if r['score'] is None else format(r['score'], '.4f')}"
         + (f" error={str(r['error'])[:120]!r}" if r["error"] else "")
         for r in rows
     ))
@@ -367,6 +369,8 @@ def report(runner, recorder: QueryRecorder, args: argparse.Namespace, output_dir
         checks.check("no replies reported as incomplete", incomplete == 0, f"{incomplete} incomplete")
     correct = [r for r in rows if r["correct"]]
     checks.check("at least one evolved program is correct", bool(correct), f"{len(correct)}/{len(rows)} correct")
+    evaluations = Counter(r["evaluation"] for r in rows)
+    logger.info(f"Evaluation outcomes: {dict(evaluations)}")
     if correct and initial_score is not None:
         logger.info(f"Best score {max(r['score'] for r in correct):.4f} (initial program: {initial_score:.4f})")
     checks.finish()

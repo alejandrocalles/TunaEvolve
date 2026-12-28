@@ -2,7 +2,7 @@ import random
 from typing import List
 
 from shinka.database import Program
-from .prompts_base import perf_str
+from .prompts_base import program_perf_str
 
 
 CROSS_SYS_FORMAT = """
@@ -67,6 +67,6 @@ def get_cross_component(
 
     crossover_inspiration = "# Crossover Inspiration Programs\n"
     crossover_inspiration += f"```{language}\n{inspiration.code}\n```\n\n"
-    crossover_inspiration += f"Performance metrics: {perf_str(inspiration.combined_score, inspiration.public_metrics)}\n\n"
+    crossover_inspiration += f"Performance metrics: {program_perf_str(inspiration)}\n\n"
 
     return crossover_inspiration

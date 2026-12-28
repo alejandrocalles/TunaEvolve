@@ -312,7 +312,7 @@ The `run_shinka_eval` function returns three values:
 
 2. **`correct` (bool)**: Whether solution passed validation
    - `True`: Solution is valid, can reproduce
-   - `False`: Solution failed, will be discarded
+   - `False`: Solution failed, it is stored without a score (`combined_score` is set to `None`)
 
 3. **`error_msg` (str or None)**: Error description if validation failed
 
@@ -469,6 +469,10 @@ python -c "import os; print(os.getenv('OPENAI_API_KEY'))"
 ```
 
 **3. Evaluation Failures**
+- Each program records how its evaluation ended in `metadata["evaluation"]`:
+  a `status` (`ok`, `invalid`, `no_result` or `timeout_suspected`) and the
+  `error` text. The database summary counts the programs without a score by
+  status, and the web UI shows the error of a selected program
 - Check that your evaluation script has correct function signatures
 - Verify the `EVOLVE-BLOCK` markers are properly placed
 - Ensure the evaluation function returns expected data types
