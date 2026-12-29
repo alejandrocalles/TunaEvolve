@@ -311,6 +311,7 @@ class ElitistMigrationStrategy(IslandMigrationStrategy):
             elite_query = """
                 SELECT id FROM programs
                 WHERE island_idx = ? AND generation > 0 AND correct = 1
+                    AND combined_score IS NOT NULL
                 ORDER BY combined_score DESC
                 LIMIT 1
             """

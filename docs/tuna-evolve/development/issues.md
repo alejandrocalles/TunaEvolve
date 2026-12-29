@@ -38,3 +38,79 @@ programs of the prompt show every time.
 distinction, when both archive and top-k inspirations are shown
 (`construct_eval_history_msg` is called once for each): give each group its
 own heading, e.g. "Diverse prior programs" and "Best prior programs".
+
+## The LLM selection bandit rewards failures with negative objectives
+
+**Where:** `AsymmetricUCB` in `shinka/llm/dynamic_sampling.py`: the default
+baseline (`BanditBase.__init__`), `_impute_worst_reward` and `update`. Used
+when `evo_config.llm_dynamic_selection` is `ucb` (the `medium_budget` and
+`large_budget` evolution configs, the circle packing and ALE-Bench examples;
+`tuna_small_budget` turns it off).
+
+**Issue:** the bandit assumes scores of 0 or more, as the library did before
+failed evaluations stopped getting a score of 0.0. Each reward is the score
+minus a baseline (the larger of the parent's score and the initial program's
+score), and a failed evaluation (reward `None`) gets a made-up reward from
+`_impute_worst_reward`. Two places use 0.0 as a neutral value:
+
+- the baseline starts at 0.0 and stays there if the initial program has no
+  score. With a negative objective, every reward is then clamped to 0, so the
+  bandit never learns which model is better;
+- without exponential scaling (`exponential_base: null`), the imputed reward
+  of a failure is 0.0, which is above every score of a negative objective. A
+  failure then counts as a large improvement. With
+  `asymmetric_scaling: false`, the imputed reward is computed from means that
+  are already shifted by the baseline, and the baseline is subtracted again.
+
+**Evidence:** one update per arm, a real improvement from -10 to -9 against a
+failed evaluation, with the parent's score at -10:
+
+| Configuration | Improvement | Failure |
+|---|---|---|
+| default, initial program scored -10 | 1.0 | 0.0 |
+| default, initial program failed (baseline 0.0) | 0.0 | 0.0 |
+| `exponential_base: null`, initial program scored -10 | 1.0 | 10.0 |
+| `asymmetric_scaling: false`, `exponential_base: null`, initial scored -10 | 1.0 | 10.0 |
+
+The default configuration only ranks the two correctly when the initial
+program has a score. The other configurations reward the failure ten times
+as much as the improvement.
+
+**Proposed fix:** don't use 0.0 as a neutral score. With no baseline yet,
+take the first score the bandit sees, or skip the shift until one is known.
+Impute the reward of a failure in the shifted space, as the worst shifted
+reward (the clamp to 0 under asymmetric scaling already gives that), never as
+a raw score of 0.0. Add a test with a negative objective for each
+configuration.
+
+## The archive grows past its size with the copies of the initial program
+
+**Where:** `CombinedIslandManager.copy_program_to_islands` in
+`shinka/database/islands.py`, and `ProgramDatabase._update_archive` in
+`shinka/database/dbase.py`.
+
+**Issue:** the initial program is copied to every other island, and each copy
+is put in the archive (`INSERT OR IGNORE`) without checking
+`archive_size`, so that every island has an inspiration. Afterwards,
+`_update_archive` only swaps one program for another once the archive is
+full, so it never shrinks back. If `archive_size` is below `num_islands`, the
+archive holds `num_islands` programs for the whole run.
+
+**Evidence:** 29 correct programs, each better than the last, added after the
+initial program:
+
+| `num_islands` | `archive_size` | Archive after gen 0 | Archive at the end |
+|---|---|---|---|
+| 4 | 2 | 4 | 4 |
+| 8 | 3 | 8 | 8 |
+| 4 | 10 | 4 | 10 |
+
+The copies are replaced as better programs arrive, so only the size is wrong.
+It only matters with an archive smaller than the number of islands. Until
+they are replaced, the copies are identical programs that can be sampled as
+inspirations together when islands are not kept separate.
+
+**Proposed fix:** let `_update_archive` evict the worst programs until the
+archive is back within `archive_size`, instead of swapping one for one. Or
+reject a configuration where `archive_size < num_islands`, if every island
+needs its copy in the archive.

@@ -99,7 +99,7 @@ def aggregate_circle_packing_metrics(
     Saves extra.npz with detailed packing information.
     """
     if not results:
-        return {"combined_score": 0.0, "error": "No results to aggregate"}
+        return {"combined_score": None, "error": "No results to aggregate"}
 
     centers, radii, reported_sum = results[0]
 

@@ -30,8 +30,10 @@ def plot_lineage_tree(
         print("DataFrame is empty or None. Cannot draw tree.")
         return
 
-    # set combined score to 0 for incorrect programs
-    df.loc[~df["correct"], "combined_score"] = 0
+    # incorrect programs have no score (NaN): they are drawn apart and are
+    # never the best node, whatever the range of the objective
+    df = df.copy()
+    df.loc[~df["correct"], "combined_score"] = float("nan")
 
     # Create directed graph
     G = nx.DiGraph()
@@ -300,9 +302,9 @@ def plot_lineage_tree(
     best_score = float("-inf")
 
     for node in G.nodes():
-        if score_field in G.nodes[node]:
+        if score_field in G.nodes[node] and G.nodes[node].get("correct", True):
             score = G.nodes[node][score_field]
-            if isinstance(score, (int, float)):
+            if isinstance(score, (int, float)) and not pd.isna(score):
                 score_values.append(score)
                 if score > best_score:
                     best_score = score

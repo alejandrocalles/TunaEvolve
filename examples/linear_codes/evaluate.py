@@ -51,7 +51,7 @@ def aggregate_linear_codes_metrics(
     Saves extra.npz with detailed coding information. 
     """
     if not results:
-        return {"combined_score": 0.0, "error": "No results to aggregate"}
+        return {"combined_score": None, "error": "No results to aggregate"}
     dist=18
     code, weight_dist, minimum_dist = results[0]
     new_score = - sum([weight_dist[j] * 0.92 ** (j + 1) for j in range(1, dist+1)])

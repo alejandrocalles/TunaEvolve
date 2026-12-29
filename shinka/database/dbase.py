@@ -14,6 +14,7 @@ from .parents import CombinedParentSelector
 from .inspirations import CombinedContextSelector
 from .islands import CombinedIslandManager
 from .display import DatabaseDisplay
+from .evaluation import as_score, format_score
 from shinka.llm.embedding import EmbeddingClient
 
 logger = logging.getLogger(__name__)
@@ -151,7 +152,9 @@ class Program:
     code_diff: Optional[str] = None
 
     # Performance metrics
-    combined_score: float = 0.0
+    # `None` unless the program is correct: a failed evaluation has no score
+    # (see `shinka.database.evaluation` and `__post_init__`)
+    combined_score: Optional[float] = None
     public_metrics: Dict[str, Any] = field(default_factory=dict)
     private_metrics: Dict[str, Any] = field(default_factory=dict)
     text_feedback: Union[str, List[str]] = ""
@@ -173,6 +176,22 @@ class Program:
 
     # Archive status
     in_archive: bool = False
+
+    def __post_init__(self) -> None:
+        # A program has a score if and only if it is correct. The score of an
+        # incorrect program isn't comparable to the scores of correct ones
+        # (it is often a placeholder such as 0.0), so it is dropped.
+        self.correct = bool(self.correct)
+        if not self.correct:
+            self.combined_score = None
+            return
+        score = as_score(self.combined_score)
+        if score is None:
+            raise ValueError(
+                f"Program {self.id} is correct, but its combined_score "
+                f"{self.combined_score!r} is not a finite number"
+            )
+        self.combined_score = score
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dict representation, cleaning NaN values for JSON."""
@@ -1025,7 +1044,7 @@ class ProgramDatabase:
             progs_with_cs = [p for p in programs if p.combined_score is not None]
             sorted_p = sorted(
                 progs_with_cs,
-                key=lambda p_item: p_item.combined_score or -float("inf"),
+                key=lambda p_item: p_item.combined_score,
                 reverse=True,
             )
             log_key = "combined_score"
@@ -1410,17 +1429,16 @@ class ProgramDatabase:
 
             log_msg = f"New best program: {program.id}"
             if current_best_p:
-                p1_score = program.combined_score or 0.0
-                p2_score = current_best_p.combined_score or 0.0
                 log_msg += (
                     f" (gen: {current_best_p.generation} → {program.generation}, "
-                    f"score: {p2_score:.4f} → {p1_score:.4f}, "
+                    f"score: {format_score(current_best_p.combined_score)} → "
+                    f"{format_score(program.combined_score)}, "
                     f"island: {current_best_p.island_idx} → {program.island_idx})"
                 )
             else:
-                score = program.combined_score or 0.0
                 log_msg += (
-                    f" (gen: {program.generation}, score: {score:.4f}, initialized "
+                    f" (gen: {program.generation}, "
+                    f"score: {format_score(program.combined_score)}, initialized "
                     f"island: {program.island_idx})."
                 )
             logger.info(log_msg)

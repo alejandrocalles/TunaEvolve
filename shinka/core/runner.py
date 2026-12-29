@@ -17,6 +17,11 @@ import asyncio
 import math
 from shinka.launch import JobScheduler, JobConfig, ProcessWithLogging
 from shinka.database import ProgramDatabase, DatabaseConfig, Program
+from shinka.database.evaluation import (
+    EVALUATION_METADATA_KEY,
+    EvaluationOutcome,
+    classify_evaluation,
+)
 from shinka.llm import (
     LLMClient,
     extract_between,
@@ -39,6 +44,17 @@ from shinka.core.novelty_judge import NoveltyJudge, AsyncNoveltyJudge
 from shinka.logo import print_gradient_logo
 
 FOLDER_PREFIX = "gen"
+
+
+def classify_job_results(
+    scheduler: JobScheduler, results: Optional[Dict[str, Any]], rtime: float
+) -> EvaluationOutcome:
+    """Classifies the results of an evaluation job (see
+    `shinka.database.evaluation`) and logs why a program got no score."""
+    outcome = classify_evaluation(results, rtime, scheduler.time_limit_seconds)
+    if not outcome.correct:
+        logger.info(f"Evaluation without score ({outcome.status}): {outcome.error}")
+    return outcome
 
 
 @dataclass
@@ -973,20 +989,7 @@ class EvolutionRunner:
             logger.warning(f"Could not read code for job {exec_fname}. Error: {e}")
             evaluated_code = ""
 
-        correct_val = False
-        metrics_val = {}
-        stdout_log = ""
-        stderr_log = ""
-        if results:
-            correct_val = results.get("correct", {}).get("correct", False)
-            metrics_val = results.get("metrics", {})
-            stdout_log = results.get("stdout_log", "")
-            stderr_log = results.get("stderr_log", "")
-
-        combined_score = metrics_val.get("combined_score", 0.0)
-        public_metrics = metrics_val.get("public", {})
-        private_metrics = metrics_val.get("private", {})
-        text_feedback = metrics_val.get("text_feedback", "")
+        outcome = classify_job_results(self.scheduler, results, rtime)
 
         # Add the program to the database
         db_program = Program(
@@ -999,11 +1002,11 @@ class EvolutionRunner:
             top_k_inspiration_ids=[],
             code_diff=None,
             embedding=code_embedding,
-            correct=correct_val,
-            combined_score=combined_score,
-            public_metrics=public_metrics,
-            private_metrics=private_metrics,
-            text_feedback=text_feedback,
+            correct=outcome.correct,
+            combined_score=outcome.combined_score,
+            public_metrics=outcome.public_metrics,
+            private_metrics=outcome.private_metrics,
+            text_feedback=outcome.text_feedback,
             metadata={
                 "compute_time": rtime,
                 "api_costs": api_costs,
@@ -1012,16 +1015,21 @@ class EvolutionRunner:
                 "patch_type": patch_type,
                 "patch_name": patch_name,
                 "patch_description": patch_description,
-                "stdout_log": stdout_log,
-                "stderr_log": stderr_log,
+                "stdout_log": outcome.stdout_log,
+                "stderr_log": outcome.stderr_log,
+                EVALUATION_METADATA_KEY: outcome.metadata(),
             },
         )
 
         self.db.add(db_program, verbose=True)
         if self.llm_selection is not None:
-            self.llm_selection.set_baseline_score(
-                db_program.combined_score if correct_val else 0.0,
-            )
+            if db_program.combined_score is not None:
+                self.llm_selection.set_baseline_score(db_program.combined_score)
+            else:
+                logger.warning(
+                    "The initial program has no score, "
+                    "the LLM selection keeps its default baseline."
+                )
         self.db.save()
         self._update_best_solution()
 
@@ -1277,20 +1285,7 @@ class EvolutionRunner:
                 f"embed cost: {e_cost:.4f}, novelty cost: {n_cost:.4f}"
             )
 
-        correct_val = False
-        metrics_val = {}
-        stdout_log = ""
-        stderr_log = ""
-        if results:
-            correct_val = results.get("correct", {}).get("correct", False)
-            metrics_val = results.get("metrics", {})
-            stdout_log = results.get("stdout_log", "")
-            stderr_log = results.get("stderr_log", "")
-
-        combined_score = metrics_val.get("combined_score", 0.0)
-        public_metrics = metrics_val.get("public", {})
-        private_metrics = metrics_val.get("private", {})
-        text_feedback = metrics_val.get("text_feedback", "")
+        outcome = classify_job_results(self.scheduler, results, rtime)
 
         # Add the program to the database
         db_program = Program(
@@ -1303,18 +1298,19 @@ class EvolutionRunner:
             top_k_inspiration_ids=job.top_k_insp_ids,
             code_diff=job.code_diff,
             embedding=code_embedding,
-            correct=correct_val,
-            combined_score=combined_score,
-            public_metrics=public_metrics,
-            private_metrics=private_metrics,
-            text_feedback=text_feedback,
+            correct=outcome.correct,
+            combined_score=outcome.combined_score,
+            public_metrics=outcome.public_metrics,
+            private_metrics=outcome.private_metrics,
+            text_feedback=outcome.text_feedback,
             metadata={
                 "compute_time": rtime,
                 **(job.meta_patch_data or {}),
                 "embed_cost": e_cost,
                 "novelty_cost": n_cost,
-                "stdout_log": stdout_log,
-                "stderr_log": stderr_log,
+                "stdout_log": outcome.stdout_log,
+                "stderr_log": outcome.stderr_log,
+                EVALUATION_METADATA_KEY: outcome.metadata(),
             },
         )
         self.db.add(db_program, verbose=True)
@@ -1365,7 +1361,8 @@ class EvolutionRunner:
                     self.db.get(db_program.parent_id) if db_program.parent_id else None
                 )
                 baseline = parent.combined_score if parent else None
-                reward = db_program.combined_score if correct_val else None
+                # None for a failed evaluation
+                reward = db_program.combined_score
                 model_name = db_program.metadata["model_name"]
                 result = self.llm_selection.update(
                     arm=model_name,
@@ -2226,20 +2223,7 @@ class TunaEvolutionRunner:
             logger.warning(f"Could not read code for job {exec_fname}. Error: {e}")
             evaluated_code = ""
 
-        correct_val = False
-        metrics_val = {}
-        stdout_log = ""
-        stderr_log = ""
-        if results:
-            correct_val = results.get("correct", {}).get("correct", False)
-            metrics_val = results.get("metrics", {})
-            stdout_log = results.get("stdout_log", "")
-            stderr_log = results.get("stderr_log", "")
-
-        combined_score = metrics_val.get("combined_score", 0.0)
-        public_metrics = metrics_val.get("public", {})
-        private_metrics = metrics_val.get("private", {})
-        text_feedback = metrics_val.get("text_feedback", "")
+        outcome = classify_job_results(self.scheduler, results, rtime)
 
         # Add the program to the database
         db_program = Program(
@@ -2252,11 +2236,11 @@ class TunaEvolutionRunner:
             top_k_inspiration_ids=[],
             code_diff=None,
             embedding=code_embedding,
-            correct=correct_val,
-            combined_score=combined_score,
-            public_metrics=public_metrics,
-            private_metrics=private_metrics,
-            text_feedback=text_feedback,
+            correct=outcome.correct,
+            combined_score=outcome.combined_score,
+            public_metrics=outcome.public_metrics,
+            private_metrics=outcome.private_metrics,
+            text_feedback=outcome.text_feedback,
             metadata={
                 "compute_time": rtime,
                 "api_costs": api_costs,
@@ -2265,16 +2249,21 @@ class TunaEvolutionRunner:
                 "patch_type": patch_type,
                 "patch_name": patch_name,
                 "patch_description": patch_description,
-                "stdout_log": stdout_log,
-                "stderr_log": stderr_log,
+                "stdout_log": outcome.stdout_log,
+                "stderr_log": outcome.stderr_log,
+                EVALUATION_METADATA_KEY: outcome.metadata(),
             },
         )
 
         self.db.add(db_program, verbose=True)
         if self.llm_selection is not None:
-            self.llm_selection.set_baseline_score(
-                db_program.combined_score if correct_val else 0.0,
-            )
+            if db_program.combined_score is not None:
+                self.llm_selection.set_baseline_score(db_program.combined_score)
+            else:
+                logger.warning(
+                    "The initial program has no score, "
+                    "the LLM selection keeps its default baseline."
+                )
         self.db.save()
         self._update_best_solution()
 
@@ -2450,20 +2439,7 @@ class TunaEvolutionRunner:
             f"embed cost: {e_cost:.4f}, novelty cost: {n_cost:.4f}"
         )
 
-        correct_val = False
-        metrics_val = {}
-        stdout_log = ""
-        stderr_log = ""
-        if results:
-            correct_val = results.get("correct", {}).get("correct", False)
-            metrics_val = results.get("metrics", {})
-            stdout_log = results.get("stdout_log", "")
-            stderr_log = results.get("stderr_log", "")
-
-        combined_score = metrics_val.get("combined_score", 0.0)
-        public_metrics = metrics_val.get("public", {})
-        private_metrics = metrics_val.get("private", {})
-        text_feedback = metrics_val.get("text_feedback", "")
+        outcome = classify_job_results(self.scheduler, results, rtime)
 
         # Add the program to the database
         db_program = Program(
@@ -2477,18 +2453,19 @@ class TunaEvolutionRunner:
             top_k_inspiration_ids=job.top_k_insp_ids,
             code_diff=job.code_diff,
             embedding=code_embedding,
-            correct=correct_val,
-            combined_score=combined_score,
-            public_metrics=public_metrics,
-            private_metrics=private_metrics,
-            text_feedback=text_feedback,
+            correct=outcome.correct,
+            combined_score=outcome.combined_score,
+            public_metrics=outcome.public_metrics,
+            private_metrics=outcome.private_metrics,
+            text_feedback=outcome.text_feedback,
             metadata={
                 "compute_time": rtime,
                 **(job.meta_patch_data or {}),
                 "embed_cost": e_cost,
                 "novelty_cost": n_cost,
-                "stdout_log": stdout_log,
-                "stderr_log": stderr_log,
+                "stdout_log": outcome.stdout_log,
+                "stderr_log": outcome.stderr_log,
+                EVALUATION_METADATA_KEY: outcome.metadata(),
             },
         )
         self.db.add(db_program, verbose=True)
@@ -2539,7 +2516,8 @@ class TunaEvolutionRunner:
                     self.db.get(db_program.parent_id) if db_program.parent_id else None
                 )
                 baseline = parent.combined_score if parent else None
-                reward = db_program.combined_score if correct_val else None
+                # None for a failed evaluation
+                reward = db_program.combined_score
                 model_name = db_program.metadata["model_name"]
                 result = self.llm_selection.update(
                     arm=model_name,

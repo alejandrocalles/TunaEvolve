@@ -3,6 +3,7 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Optional
+from shinka.database.evaluation import evaluation_error, evaluation_status
 
 
 def load_programs_to_df(db_path_str: str) -> Optional[pd.DataFrame]:
@@ -96,8 +97,12 @@ def load_programs_to_df(db_path_str: str) -> Optional[pd.DataFrame]:
                 "embedding": embedding,
                 "code_diff": p_dict.get("code_diff"),
                 "correct": bool(p_dict.get("correct", False)),
+                # None (NaN in the frame) for a program without score
                 "combined_score": p_dict.get("combined_score"),
                 **metadata_dict,
+                # why a program has no score (see shinka.database.evaluation)
+                "evaluation_status": evaluation_status(metadata_dict),
+                "evaluation_error": evaluation_error(metadata_dict),
                 **public_metrics_dict,
                 **private_metrics_dict,
                 "text_feedback": p_dict.get("text_feedback", ""),
@@ -145,12 +150,14 @@ def get_path_to_best_node(
     id_to_row = {row["id"]: row for _, row in df.iterrows()}
 
     print(f"Total rows: {len(df)}")
-    # Only correct rows
-    correct_df = df[df["correct"]]
+    # Only correct rows with a score
+    correct_df = df[df["correct"]].dropna(subset=[score_column])
     print(f"Correct rows: {len(correct_df)}")
+    if correct_df.empty:
+        return pd.DataFrame()
 
     # Find the node with the maximum score
-    best_node_row = correct_df.loc[correct_df[score_column].idxmax()]
+    best_node_row = correct_df.loc[pd.to_numeric(correct_df[score_column]).idxmax()]
 
     # Start building the path with the best node
     path = [best_node_row.to_dict()]
@@ -179,7 +186,9 @@ def store_best_path(df: pd.DataFrame, results_dir: str):
 
     i = 0
     for _, row in best_path.iterrows():
-        print(f"\nGeneration {row['generation']} - Score: {row['combined_score']:.2f}")
+        score = row["combined_score"]
+        score_str = f"{score:.2f}" if pd.notna(score) else "none"
+        print(f"\nGeneration {row['generation']} - Score: {score_str}")
 
         if row["code_diff"] is not None:
             patch_path = patch_dir / f"patch_{i}.patch"

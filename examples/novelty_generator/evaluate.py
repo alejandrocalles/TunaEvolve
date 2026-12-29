@@ -121,7 +121,7 @@ def evaluate_with_lm_judge(
     except Exception as e:
         print(f"Error: {e}")
         metrics = {
-            "combined_score": 0,
+            "combined_score": None,
             "public": {},
             "private": {},
             "runtime": 0,

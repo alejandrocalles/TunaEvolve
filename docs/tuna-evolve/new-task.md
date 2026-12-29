@@ -84,7 +84,11 @@ point `num_runs` times, catches crashes, and writes `correct.json` and
 - `validate_fn(result) -> (is_valid, error_message)`: the error message is
   shown to the LLM, so make it specific.
 - `aggregate_metrics_fn(results) -> dict` with:
-  - `combined_score` (required): the score to maximize;
+  - `combined_score` (required): the score to maximize, a finite number of
+    any range (negative scores are fine). Don't invent a score for a failed
+    run (such as 0): an invalid program gets no score. The library ignores
+    the score of a program that failed validation, and a program reported as
+    correct without a finite score is treated as invalid;
   - `public` (optional): extra numbers shown to the LLM;
   - `private` (optional): extra numbers that are saved but not shown;
   - `text_feedback` (optional): a string shown to the LLM, used only when
@@ -180,7 +184,8 @@ Run these yourself and fix any problem before going back to configure.md:
    `task_sys_msg`, and the other way round.
 3. **A broken program is rejected:** copy `initial.py`, break the result
    (e.g. wrong shape), and check that `correct.json` says `false` with a
-   helpful error.
+   helpful error. In a run, the error is stored with the program
+   (`metadata["evaluation"]`) and shown in the web UI.
 4. **The config resolves:**
    `uv run main.py task@_global_=<name> --cfg job` prints the configuration
    without running anything.

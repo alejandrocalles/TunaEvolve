@@ -10,7 +10,7 @@
 # All branches of a generation share the generation's user_msg, as in the
 # TunaEvolutionRunner. Every last reply applies to the generation's parent
 # program, and the scores are those of the real evaluator (incorrect programs
-# also get a score, which the dataset ignores).
+# have no score).
 
 task: spread_points
 
@@ -77,7 +77,7 @@ generations:
                 return best
             >>>>>>> REPLACE
       - correct: false   # points outside the square
-        combined_score: 0.3106
+        combined_score: null
         first_reply_status: valid_patch
         replies:
           - |
@@ -165,7 +165,7 @@ generations:
                 return np.stack([xs.ravel(), ys.ravel()], axis=1)[:num_points]
             >>>>>>> REPLACE
       - correct: false   # points outside the square
-        combined_score: 0.3333
+        combined_score: null
         first_reply_status: invalid_patch
         replies:
           - |
