@@ -153,9 +153,25 @@ evo_config:
     <the task description, see below>
   language: "python"
   init_program_path: "examples/<name>/initial.py"
+  run_fingerprint:
+    task: "<name>"
+    objective: "<what is maximized>"
+    # the constants the score depends on, e.g. n: 50
+    evaluation_time_limit: ${oc.select:job_config.time,null}
 
 exp_name: "tuna_<name>"
 ```
+
+`run_fingerprint` lists whatever defines the task's scores: the objective,
+its constants and the evaluation budget. It is stamped into the run's
+database, and a run is not resumed under a different one, since its scores
+would not be comparable (see [configure.md](./configure.md)). Constants that
+are arguments of `evaluate_function` can be interpolated, e.g.
+`n: ${evaluate_function.length}`, as in
+[configs/task/linear\_codes\_tk.yaml](../../configs/task/linear_codes_tk.yaml).
+Constants written in `initial.py` or `evaluate.py` must be kept in step by
+hand. Include the time limits too (`run_timeout_seconds`, a budget per run),
+since a program stopped sooner scores differently.
 
 Write `task_sys_msg` with the user. It should say:
 

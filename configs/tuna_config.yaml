@@ -10,6 +10,14 @@ defaults:
 
 verbose: true
 results_dir: results
+
+# Run safeguards, off by default (see docs/tuna-evolve/configure.md). Declared
+# here so that they can be set from the command line, e.g.
+# `evo_config.max_api_cost=20`. The run fingerprint is declared by the task.
+evo_config:
+  max_api_cost: null
+  max_failed_generations: null
+  allow_fingerprint_mismatch: false
 run_name: ${now:%Y.%m.%d}${now:%H%M%S}
 
 output_dir: ${results_dir}/${exp_name}/${run_name}${variant_suffix}

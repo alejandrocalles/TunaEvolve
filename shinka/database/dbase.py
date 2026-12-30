@@ -521,6 +521,42 @@ class ProgramDatabase:
         self.conn.commit()
 
     @db_retry()
+    def get_metadata_value(self, key: str) -> Optional[str]:
+        """The value stored under `key` in the database's metadata table, if any."""
+        if not self.cursor:
+            raise ConnectionError("DB not connected.")
+        self.cursor.execute("SELECT value FROM metadata_store WHERE key = ?", (key,))
+        row = self.cursor.fetchone()
+        return None if row is None else row["value"]
+
+    def set_metadata_value(self, key: str, value: Optional[str]) -> None:
+        """Stores `value` under `key` in the database's metadata table."""
+        if self.read_only:
+            raise PermissionError("The database is read-only.")
+        self._update_metadata_in_db(key, value)
+
+    @db_retry()
+    def get_all_program_metadata(self) -> List[Optional[str]]:
+        """The metadata of every program, as stored (JSON text)."""
+        if not self.cursor:
+            raise ConnectionError("DB not connected.")
+        self.cursor.execute("SELECT metadata FROM programs")
+        return [row["metadata"] for row in self.cursor.fetchall()]
+
+    @db_retry()
+    def get_generations_with_correct_program(self, first: int, end: int) -> Dict[int, bool]:
+        """For each generation in `[first, end)` that has programs in the
+        database: whether one of them is correct."""
+        if not self.cursor:
+            raise ConnectionError("DB not connected.")
+        self.cursor.execute(
+            "SELECT generation, MAX(correct) AS has_correct FROM programs "
+            "WHERE generation >= ? AND generation < ? GROUP BY generation",
+            (first, end),
+        )
+        return {row["generation"]: bool(row["has_correct"]) for row in self.cursor.fetchall()}
+
+    @db_retry()
     def _count_programs_in_db(self) -> int:
         if not self.cursor:
             return 0
