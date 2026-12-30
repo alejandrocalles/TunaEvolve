@@ -10,6 +10,21 @@ from .openai import parse_response, should_give_up
 logger = logging.getLogger(__name__)
 
 
+THINK_TAGS = ("<think>", "</think>")
+
+
+def reasoning_text(response) -> str:
+    """The reasoning of a response, which vLLM separates from its text when it
+    is started with a reasoning parser (empty if there is none)."""
+    parts = []
+    for item in response.output or []:
+        if getattr(item, "type", None) != "reasoning":
+            continue
+        parts += [part.text for part in (getattr(item, "content", None) or []) if part.text]
+        parts += [part.text for part in (getattr(item, "summary", None) or []) if part.text]
+    return "\n".join(parts)
+
+
 def parse_vllm_response(response, model: str, kwargs: dict) -> Tuple[str, Optional[str]]:
     """Returns the text content of a vLLM response and, if vLLM reports the
     response as incomplete, the reason why (see `parse_response`).
@@ -19,8 +34,17 @@ def parse_vllm_response(response, model: str, kwargs: dict) -> Tuple[str, Option
     than "completed" is accurate, but "completed" is a catch-all. So a
     "completed" response that reaches the `max_output_tokens` limit is also
     logged as a warning, since the output may have been cut off.
+
+    A text that contains a `<think>` tag is logged as a warning too: the
+    model's reasoning is then part of the text, where it can disturb the
+    parsing of patches.
     """
     content, incomplete_reason = parse_response(response, model, kwargs)
+    if content and any(tag in content for tag in THINK_TAGS):
+        logger.warning(
+            f"vLLM - the response from {model} contains a <think> tag: its reasoning is part of the text. "
+            "Start vLLM with a reasoning parser, or disable thinking (see docs/tuna-evolve/overview.md)."
+        )
     max_output_tokens = kwargs.get("max_output_tokens")
     if (
         incomplete_reason is None
@@ -114,7 +138,7 @@ def query_local_vllm(
         cost=input_cost + output_cost,
         input_cost=input_cost,
         output_cost=output_cost,
-        thought="",
+        thought=reasoning_text(response),
         model_posteriors=model_posteriors,
         incomplete_reason=incomplete_reason,
     )
@@ -195,7 +219,7 @@ async def query_local_vllm_async(
         cost=input_cost + output_cost,
         input_cost=input_cost,
         output_cost=output_cost,
-        thought="",
+        thought=reasoning_text(response),
         model_posteriors=model_posteriors,
         incomplete_reason=incomplete_reason,
     )

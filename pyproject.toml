@@ -58,6 +58,7 @@ dependencies = [
     "trl>=1.20.0",
     "transformers>=5.19.0",
     "nvidia-ml-py",
+    "numba>=0.65",
 ]
 
 [tool.uv.sources]
