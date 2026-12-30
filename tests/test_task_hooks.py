@@ -135,3 +135,23 @@ def test_runners_call_the_post_evaluation_hook_after_storing_a_program(tmp_path,
     [(program, results_dir)] = CALLS
     assert program.code == "print('hello')" and program.id == stored[0].id and program is not stored[0]
     assert results_dir == tmp_path / "results"
+
+
+def test_shinka_launch_runs_the_task_hooks(monkeypatch):
+    from pathlib import Path
+    from unittest.mock import MagicMock
+
+    from hydra import compose, initialize_config_dir
+
+    from shinka import launch_hydra
+
+    runner_class = MagicMock()
+    monkeypatch.setattr(launch_hydra, "EvolutionRunner", runner_class)
+    with initialize_config_dir(config_dir=str(Path(__file__).resolve().parents[1] / "configs"), version_base=None):
+        cfg = compose(config_name="config", overrides=["variant@_global_=linear_codes_tk_example"])
+    launch_hydra.main(cfg)
+
+    kwargs = runner_class.call_args.kwargs
+    assert "binary linear [50, 12] code" in kwargs["evo_config"].task_sys_msg
+    assert kwargs["post_evaluation_hook"] is not None
+    runner_class.return_value.run.assert_called_once()

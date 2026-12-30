@@ -3,9 +3,11 @@ in this folder (see README.md).
 
 The program's `run_search(seed, length, dimension, budget_seconds)` returns a
 generator matrix. It is run once per seed, one seed after another, each with
-the full budget. The matrix of every seed is checked (shape, 0/1 entries,
-rank), and a seed that runs over its budget by more than a margin makes the
-program invalid. Each code is scored with the softlex objective from the
+the full budget and in a process of its own (see `run_seed.py`): the program
+is never loaded in the evaluator's process, so it can't change how it's
+scored, and a seed's process is stopped after `seed_timeout`. The matrix of
+every seed is checked (shape, integer 0/1 entries, rank), and a seed whose
+search runs over its budget by more than a margin makes the program invalid. Each code is scored with the softlex objective from the
 weight distribution computed here (see `examples/linear_codes/objective.py`),
 and the program's score is the median over the seeds.
 
@@ -19,7 +21,6 @@ Run on its own from the repository root:
 import argparse
 import os
 import sys
-import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -35,13 +36,20 @@ import lc_toolkit as tk  # noqa: E402
 from examples.linear_codes.objective import minimum_distance, softlex_score  # noqa: E402
 from shinka.core import run_shinka_eval  # noqa: E402
 
-# A seed may run for at most OVERRUN_FACTOR * budget + OVERRUN_SECONDS
+# A seed's search may run for at most OVERRUN_FACTOR * budget + OVERRUN_SECONDS
 OVERRUN_FACTOR = 1.1
 OVERRUN_SECONDS = 3.0
+# Seconds a seed's process may take besides the search (start-up, imports, numba's cache)
+STARTUP_SECONDS = 30.0
 
 
 def seconds_limit(budget_seconds: float) -> float:
     return OVERRUN_FACTOR * budget_seconds + OVERRUN_SECONDS
+
+
+def seed_timeout(budget_seconds: float) -> float:
+    """The time after which a seed's process is stopped."""
+    return seconds_limit(budget_seconds) + STARTUP_SECONDS
 
 
 def generator_matrix_error(generator: Any, length: int, dimension: int) -> Optional[str]:
@@ -139,7 +147,10 @@ def score_codes(
             + ("REACHED" if d >= best_known_distance else f"{best_known_distance - d} short") + "."
         )
     feedback.append(f"Griesmer bound allows d<={tk.griesmer_max_d(length, dimension)} (not a yardstick).")
-    lanes = lane_feedback(telemetry_per_seed)
+    try:
+        lanes = lane_feedback(telemetry_per_seed)
+    except Exception:
+        lanes = "Lanes: the reported telemetry can't be read."
     if lanes:
         feedback.append(lanes)
 
@@ -186,49 +197,49 @@ def main(
     if threads:
         fast_weight.set_threads(threads)
     os.makedirs(results_dir, exist_ok=True)
-    start_times: List[float] = []
-    telemetry_per_seed: List[list] = []
+    validated_seeds: List[int] = []
     validation_errors: List[str] = []
 
     def run_kwargs(seed_index: int) -> Dict[str, Any]:
-        if seed_index > 0:
-            telemetry_per_seed.append(tk.telemetry())
-        tk.telemetry_reset()
-        start_times.append(time.monotonic())
         return {
             "seed": seed + seed_index,
             "length": length,
             "dimension": dimension,
             "budget_seconds": budget_seconds,
+            "threads": threads,
         }
 
-    def seed_error(generator: Any) -> Optional[str]:
-        seed_index = len(start_times) - 1
-        elapsed = time.monotonic() - start_times[-1]
-        error = generator_matrix_error(generator, length, dimension)
+    def seed_error(seed_index: int, run: Any) -> Optional[str]:
+        # the program controls the process the seed runs in, so even the structure of its reply is checked
+        if not isinstance(run, dict) or not {"generator", "seconds", "telemetry"} <= run.keys():
+            return f"Seed {seed_index} returned no valid reply"
+        error = generator_matrix_error(run["generator"], length, dimension)
         if error is not None:
             return f"Seed {seed_index} returned an invalid generator matrix: {error}"
-        if elapsed > seconds_limit(budget_seconds):
+        seconds = run["seconds"]
+        if not isinstance(seconds, float) or not seconds <= seconds_limit(budget_seconds):
             return (
-                f"Seed {seed_index} took {elapsed:.1f}s, over its budget of {budget_seconds:g}s "
+                f"Seed {seed_index} took {seconds:.1f}s, over its budget of {budget_seconds:g}s "
                 f"(limit {seconds_limit(budget_seconds):.0f}s). Split the budget into slices (budget.slice) "
                 "and check budget.expired() inside every loop."
             )
         return None
 
-    def validate(generator: Any) -> Tuple[bool, Optional[str]]:
-        error = seed_error(generator)
+    def validate(run: Any) -> Tuple[bool, Optional[str]]:
+        error = seed_error(len(validated_seeds), run)
+        validated_seeds.append(len(validated_seeds))
         if error is not None:
             validation_errors.append(error)
         return error is None, error
 
-    def aggregate(generators: List[Any]) -> Dict[str, Any]:
-        telemetry_per_seed.append(tk.telemetry())
+    def aggregate(runs: List[Any]) -> Dict[str, Any]:
         if validation_errors:
             # run_shinka_eval reports the validation error, and the program gets no score
             return {"combined_score": None}
+        telemetry_per_seed = [run["telemetry"] if isinstance(run["telemetry"], list) else [] for run in runs]
         return score_codes(
-            generators, results_dir, length, dimension, distance_cap, best_known_distance, telemetry_per_seed
+            [run["generator"] for run in runs], results_dir, length, dimension, distance_cap, best_known_distance,
+            telemetry_per_seed,
         )
 
     metrics, correct, error = run_shinka_eval(
@@ -239,6 +250,9 @@ def main(
         get_experiment_kwargs=run_kwargs,
         validate_fn=validate,
         aggregate_metrics_fn=aggregate,
+        # each seed runs in its own process: the program can't change how it's scored, and can't run forever
+        run_timeout_seconds=seed_timeout(budget_seconds),
+        run_wrapper="run_seed:run_seed",
     )
     print(f"Correct: {correct}" + (f" ({error})" if error else ""))
     for name, value in metrics.items():

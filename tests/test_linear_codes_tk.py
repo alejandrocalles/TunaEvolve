@@ -39,6 +39,33 @@ def run_search(seed, length, dimension, budget_seconds):
 def run_search(seed, length, dimension, budget_seconds):
     raise ValueError("no idea")
 """,
+    "forever": """
+import time
+def run_search(seed, length, dimension, budget_seconds):
+    while True:
+        time.sleep(0.1)
+""",
+    "floats": f"""
+import numpy as np
+def run_search(seed, length, dimension, budget_seconds):
+    return np.array({HAMMING_ROWS}, dtype=float)
+""",
+    "fake_spectrum": """
+import numpy as np
+import lc_toolkit as tk
+def run_search(seed, length, dimension, budget_seconds):
+    tk.spectrum = lambda G: [1] + [0] * (length - 1) + [2**dimension - 1]
+    tk.rank = lambda G: dimension
+    return tk.random_code(length, dimension, np.random.default_rng(seed))
+""",
+    "patched_enumerator": """
+import numpy as np
+import fast_weight
+import lc_toolkit as tk
+fast_weight.weight_distribution = lambda G: [1] + [0] * (G.shape[1] - 1) + [2 ** G.shape[0] - 1]
+def run_search(seed, length, dimension, budget_seconds):
+    return tk.random_code(length, dimension, np.random.default_rng(seed))
+""",
 }
 
 
@@ -67,8 +94,11 @@ def test_a_valid_program_is_scored_from_the_computed_distribution(tmp_path):
     ("degenerate", "rank over GF(2) must be 4"),
     ("late", "over its budget"),
     ("crash", "no idea"),
+    ("forever", "time limit"),
+    ("floats", "entries must be integers"),
 ])
-def test_invalid_programs_get_no_score(tmp_path, name, error):
+def test_invalid_programs_get_no_score(tmp_path, monkeypatch, name, error):
+    monkeypatch.setattr(evaluate, "STARTUP_SECONDS", 2.0)
     correct, metrics, _ = evaluate_program(tmp_path, name, eval_seeds=1)
     assert correct["correct"] is False and error in correct["error"]
     assert metrics["combined_score"] is None
@@ -99,6 +129,17 @@ def test_the_weight_enumerator_matches_brute_force(length, dimension):
 def test_the_weight_enumerator_refuses_large_dimensions():
     with pytest.raises(ValueError, match="k <= 26"):
         fast_weight.min_distance(np.ones((27, 30), dtype=np.uint8))
+
+
+@pytest.mark.parametrize("name", ["fake_spectrum", "patched_enumerator"])
+def test_a_program_cannot_change_how_it_is_scored(tmp_path, name):
+    correct, metrics, results = evaluate_program(tmp_path, name, length=30, dimension=8, distance_cap=12, eval_seeds=1)
+    assert correct["correct"] is True
+    with np.load(results / "extra.npz") as extra:
+        generator = extra["generator_matrix"]
+    distribution = np.bincount(brute_force_weights(generator), minlength=31).tolist()
+    assert metrics["private"]["weight_distribution"] == distribution
+    assert metrics["combined_score"] == softlex_score(distribution, 12, 2**8) < 0
 
 
 def test_slurm_seconds():

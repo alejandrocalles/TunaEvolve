@@ -2,11 +2,16 @@ evaluate_function:
   _target_: examples.linear_codes.evaluate.main
   program_path: ???
   results_dir: ???
+  run_timeout_seconds: 300   # the program is stopped after this time
 
 post_evaluation_hook:
   _target_: examples.linear_codes.records.save_record
   records_dir: ${output_dir}/records
   best_known_distance: 18
+
+# Also bounds evaluations run locally: the job is stopped at this time limit.
+job_config:
+  time: ${distributed_job_config.time}
 
 distributed_job_config:
   _target_: shinka.launch.SlurmCondaJobConfig
@@ -67,9 +72,10 @@ evo_config:
        one operator.
     4. `numpy` and `galois` are available, and `GF2 = galois.GF(2)` is defined at the top of the
        program for rank and row-space computations. No other third-party imports.
-    5. Stay fast. Scoring enumerates all 2^k codewords for every candidate, and the driver scores
-       many candidates per generation. GF(2) rank checks are the usual bottleneck in the operators —
-       batch or avoid them rather than calling one per flipped bit.
+    5. Stay fast. A program that runs longer than ${evaluate_function.run_timeout_seconds} seconds is
+       stopped. Scoring enumerates all 2^k codewords for every candidate, and the driver scores many
+       candidates per generation. GF(2) rank checks are the usual bottleneck in the operators — batch
+       or avoid them rather than calling one per flipped bit.
 
     ## Directions worth exploring
 

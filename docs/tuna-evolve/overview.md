@@ -343,9 +343,9 @@ See the `spread_points` toy task in
 
 ### Task hooks
 
-A task config may define three optional hooks. Each is a Python function named
-by `_target_`, like `evaluate_function`, and its other keys are passed as
-keyword arguments.
+A task config may define three optional hooks, which both `main.py` and
+`shinka_launch` call. Each is a Python function named by `_target_`, like
+`evaluate_function`, and its other keys are passed as keyword arguments.
 
 | Key | Called | Contract |
 |---|---|---|

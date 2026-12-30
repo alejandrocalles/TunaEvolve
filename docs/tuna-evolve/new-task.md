@@ -131,8 +131,11 @@ Things to know:
 
 - During a run, the evaluator runs with `examples/<name>/` as the working
   directory, so data files next to it can be opened with relative paths.
-- There is no time limit on local evaluations. If evolved programs could hang
-  (loops, search), enforce one inside `evaluate.py`.
+- There is no time limit on local evaluations unless `job_config.time` is
+  set. If evolved programs could hang (loops, search), pass
+  `run_timeout_seconds` to `run_shinka_eval`: each run is then made in a
+  process of its own, stopped after that time, and the program can't change
+  the evaluator's code.
 
 ## Step 4: Write `configs/task/<name>.yaml`
 

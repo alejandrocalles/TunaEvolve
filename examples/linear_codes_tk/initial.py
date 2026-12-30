@@ -58,4 +58,4 @@ def run_search(seed: int, length: int, dimension: int, budget_seconds: float) ->
         raise RuntimeError(
             f"search() raised {type(error).__name__}: {error}  [at {' <- '.join(reversed(frames))}]"
         ) from None
-    return np.asarray(generator, dtype=np.uint8)
+    return np.asarray(generator)

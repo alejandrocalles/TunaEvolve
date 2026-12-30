@@ -17,7 +17,7 @@ if str(TOOLKIT_DIR) not in sys.path:
 import fast_weight  # noqa: E402
 import lc_toolkit as tk  # noqa: E402
 
-from examples.linear_codes_tk.evaluate import seconds_limit  # noqa: E402
+from examples.linear_codes_tk.evaluate import seconds_limit, seed_timeout  # noqa: E402
 
 # Seconds a job needs besides running the seeds (start-up, scoring, feedback)
 JOB_OVERHEAD_SECONDS = 60
@@ -45,12 +45,12 @@ def validate_launch(budget_seconds: float, eval_seeds: int, job_time: Optional[s
         ValueError: if one evaluation (every seed run to its limit) can't
             finish within `job_time`.
     """
-    needed = int(eval_seeds * seconds_limit(budget_seconds)) + JOB_OVERHEAD_SECONDS
+    needed = int(eval_seeds * seed_timeout(budget_seconds)) + JOB_OVERHEAD_SECONDS
     limit = slurm_seconds(job_time) if job_time else None
     if limit is not None and limit < needed:
         raise ValueError(
             f"The job time limit {job_time} ({limit}s) is shorter than one evaluation: "
-            f"{eval_seeds} seed(s) of up to {seconds_limit(budget_seconds):.0f}s each, plus {JOB_OVERHEAD_SECONDS}s = {needed}s. "
+            f"{eval_seeds} seed(s) of up to {seed_timeout(budget_seconds):.0f}s each, plus {JOB_OVERHEAD_SECONDS}s = {needed}s. "
             "Raise the job's time, or lower budget_seconds or eval_seeds."
         )
     fast_weight.compile_all()

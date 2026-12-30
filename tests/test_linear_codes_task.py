@@ -156,3 +156,11 @@ def test_records_refuse_codes_the_check_disagrees_with(tmp_path):
     program = evaluated_program(tmp_path, {"minimum_distance": 4, "minimum_weight_codewords": 7})
     records.save_record(program=program, results_dir=tmp_path, records_dir=str(tmp_path / "records"), best_known_distance=3)
     assert not (tmp_path / "records").exists()
+
+
+def test_a_program_that_never_ends_is_stopped(tmp_path):
+    program = tmp_path / "forever.py"
+    program.write_text("import time\ndef run_codes():\n    while True:\n        time.sleep(0.1)\n")
+    evaluate.main(str(program), str(tmp_path / "results"), run_timeout_seconds=2)
+    correct = json.loads((tmp_path / "results" / "correct.json").read_text())
+    assert correct["correct"] is False and "time limit" in correct["error"]

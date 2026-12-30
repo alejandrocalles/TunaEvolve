@@ -33,6 +33,10 @@ post_evaluation_hook:
   records_dir: ${output_dir}/records
   best_known_distance: ${evaluate_function.best_known_distance}
 
+# Also bounds evaluations run locally: the job is stopped at this time limit.
+job_config:
+  time: ${distributed_job_config.time}
+
 distributed_job_config:
   _target_: shinka.launch.SlurmCondaJobConfig
   modules:

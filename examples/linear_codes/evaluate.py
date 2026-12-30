@@ -1,10 +1,12 @@
 """Evaluator of the linear codes task.
 
 The program's `run_codes()` returns a generator matrix and the weight
-distribution of its code. The evaluator checks the matrix, computes the weight
-distribution itself and scores the code from it (see `objective.py`). A
-reported distribution that differs from the computed one is recorded in the
-private metrics, and never used.
+distribution of its code. It runs in a process of its own, stopped after
+`run_timeout_seconds`, so the program can't change the evaluator nor run
+forever. The evaluator checks the matrix, computes the weight distribution
+itself and scores the code from it (see `objective.py`). A reported
+distribution that differs from the computed one is recorded in the private
+metrics, and never used.
 
 Run on its own from the repository root:
 `uv run python -m examples.linear_codes.evaluate --results_dir <dir>`.
@@ -25,6 +27,7 @@ LENGTH = 50
 DIMENSION = 12
 DISTANCE_CAP = 18
 SCORE_BASE = 2**DIMENSION
+RUN_TIMEOUT_SECONDS = 300
 
 
 def weight_distribution(generator: np.ndarray) -> np.ndarray:
@@ -93,7 +96,7 @@ def aggregate(results: List[Any], results_dir: str) -> Dict[str, Any]:
     }
 
 
-def main(program_path: str, results_dir: str) -> None:
+def main(program_path: str, results_dir: str, run_timeout_seconds: float = RUN_TIMEOUT_SECONDS) -> None:
     os.makedirs(results_dir, exist_ok=True)
     metrics, correct, error = run_shinka_eval(
         program_path=program_path,
@@ -103,6 +106,7 @@ def main(program_path: str, results_dir: str) -> None:
         get_experiment_kwargs=lambda _: {},
         validate_fn=validate,
         aggregate_metrics_fn=lambda results: aggregate(results, results_dir),
+        run_timeout_seconds=run_timeout_seconds,
     )
     print(f"Correct: {correct}" + (f" ({error})" if error else ""))
     print(f"Metrics: {metrics}")
