@@ -18,6 +18,7 @@ class FakeRunner:
             num_generations=num_generations,
         )
         self.completed_generations = 0
+        self.stop_reason = None
         self.started = False
         self.steps = []
 
@@ -178,6 +179,42 @@ def test_training_periods_train_the_served_model_and_record_timings(tmp_path, mo
     assert {"vllm_startup_s", "evolution_s", "dataset_s", "training_s"} <= set(lines[0])
     # the last evolution period isn't followed by training
     assert "training_s" not in lines[2]
+
+
+def test_stopped_run_ends_the_training_periods(tmp_path, monkeypatch):
+    """A run stopped by a safeguard (cost cap, circuit breaker) neither trains
+    nor starts another evolution period."""
+
+    class FakeServer:
+        def __init__(self, model_path_or_id, served_model_name, config, log_subdir=None):
+            self.base_url, self.api_key = "http://127.0.0.1:9123/v1", None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    class StoppingRunner(FakeRunner):
+        async def run(self, num_steps):
+            await super().run(num_steps)
+            self.stop_reason = "api_budget"
+
+    def no_training(*args, **kwargs):
+        raise AssertionError("a stopped run must not train")
+
+    monkeypatch.setattr(launcher_module, "VLLMServer", FakeServer)
+    monkeypatch.setattr(launcher_module, "set_local_vllm_server", lambda url, key: None)
+    monkeypatch.setattr(launcher_module, "build_dpo_dataset", no_training)
+    monkeypatch.setattr(launcher_module, "run_dpo_training", no_training)
+    monkeypatch.setattr(TunaEvolveLauncher, "_copy_base_model", staticmethod(lambda model_id, destination: None))
+
+    runner = StoppingRunner(["local-google/gemma-3-4b-it"], num_generations=7)
+    launcher = make_launcher(tmp_path, runner, training_enabled=True)
+    launcher.training_config.evotune.num_generations_per_period = 2
+    asyncio.run(launcher.launch())
+
+    assert runner.steps == [2]
 
 
 def test_training_records_go_to_the_log_dir(tmp_path, monkeypatch):

@@ -1,4 +1,5 @@
 from __future__ import annotations
+import json
 import shutil
 import uuid
 import time
@@ -41,10 +42,36 @@ from shinka.edit import (
 from shinka.core.sampler import PromptSampler
 from shinka.core.summarizer import MetaSummarizer
 from shinka.core.novelty_judge import NoveltyJudge, AsyncNoveltyJudge
+from shinka.core.run_safety import (
+    FINGERPRINT_METADATA_KEY,
+    STOP_FILES,
+    CostLedger,
+    RunFingerprintMismatch,
+    cost_of_programs,
+    dump_fingerprint,
+    failed_generations_streak,
+    fingerprint_differences,
+    normalize_fingerprint,
+    replace_with_copy,
+    stop_record,
+    write_json_record,
+)
 from shinka.logo import print_gradient_logo
 from shinka.core.task_hooks import PostEvaluationHook, run_post_evaluation_hook
 
 FOLDER_PREFIX = "gen"
+
+
+def program_dirname(generation: int, branch_id: int, num_branches_per_generation: int) -> str:
+    """The name of the folder of a program of `TunaEvolutionRunner`.
+
+    The branch id is zero-padded to the width of the largest one. Generation 0
+    has a single folder, `gen_0_branch_0` (see `_run_generation_0`).
+    """
+    if generation == 0:
+        return f"{FOLDER_PREFIX}_0_branch_0"
+    num_digits = math.ceil(math.log(num_branches_per_generation, 10))
+    return f"{FOLDER_PREFIX}_{generation}_branch_{branch_id:0{num_digits}d}"
 
 
 def classify_job_results(
@@ -88,6 +115,32 @@ class EvolutionConfig:
     num_branches_per_generation: int = 6
     async_llm_client_config: Optional[AsyncClientConfig] = None
     novelty_async_llm_client_config: Optional[AsyncClientConfig] = None
+
+    # Run safety (`shinka.core.run_safety`), all off by default and only
+    # supported by `TunaEvolutionRunner`.
+    # Stop starting new generations once the estimated API cost of the run
+    # (kept across restarts) reaches this amount; generations already started
+    # finish.
+    max_api_cost: Optional[float] = None
+    # Stop after this many completed generations in a row without a correct
+    # program (counted since the process started).
+    max_failed_generations: Optional[int] = None
+    # What defines the scores of the run (objective, target, evaluation
+    # budget...), declared by the task config. It is stamped into the
+    # database, and a run is not resumed under a different one...
+    run_fingerprint: Optional[Dict[str, Any]] = None
+    # ...unless this is set.
+    allow_fingerprint_mismatch: bool = False
+
+    def __post_init__(self) -> None:
+        if self.max_api_cost is not None and not self.max_api_cost > 0:
+            raise ValueError(f"max_api_cost must be positive, got {self.max_api_cost}")
+        if self.max_failed_generations is not None and self.max_failed_generations < 1:
+            raise ValueError(
+                f"max_failed_generations must be at least 1, got {self.max_failed_generations}"
+            )
+        # Hydra passes the mapping as an OmegaConf container
+        self.run_fingerprint = normalize_fingerprint(self.run_fingerprint)
 
 
 @dataclass
@@ -326,6 +379,10 @@ class PatchJob:
             except PatchJob.PatchError as error:
                 self.meta_patch_data["error_attempt"] = str(error)
 
+        # Every query is paid for, failed attempts included: without this, a
+        # job whose attempts all failed would record none of their cost
+        self.meta_patch_data["api_costs"] = self.api_cost
+
         if self.runner.verbose and self.meta_patch_data["num_applied"] > 0:
             self.runner._print_metadata_table(self.meta_patch_data, self.current_gen, self.branch_id)
 
@@ -352,6 +409,7 @@ class PatchJob:
 
         if llm_response is not None and llm_response.cost:
             self.api_cost += llm_response.cost
+            self.runner.cost_ledger.charge("api", llm_response.cost)
 
         failure_str = f"  PATCH ATTEMPT {patch_attempt_index + 1}/{max_patch_attempts} FAILURE. "
 
@@ -517,7 +575,9 @@ class PatchJob:
         )
 
         # Update costs and metadata from novelty assessment
-        self.novelty_cost += novelty_metadata.get("novelty_total_cost", 0.0)
+        novelty_cost = novelty_metadata.get("novelty_total_cost", 0.0)
+        self.novelty_cost += novelty_cost
+        self.runner.cost_ledger.charge("novelty", novelty_cost)
         self.num_novelty_checks = novelty_metadata.get("novelty_checks_performed", 0)
         self.novelty_explanation = novelty_metadata.get("novelty_explanation", "")
 
@@ -557,9 +617,12 @@ class PatchJob:
         )
 
     def _output_path(self) -> Path:
-        num_digits = math.ceil(math.log(self.runner.evo_config.num_branches_per_generation, 10))
         return Path(self.runner.results_dir).joinpath(
-            f"{FOLDER_PREFIX}_{self.current_gen}_branch_{self.branch_id:0{num_digits}d}"
+            program_dirname(
+                self.current_gen,
+                self.branch_id,
+                self.runner.evo_config.num_branches_per_generation,
+            )
         )
 
     def _results_path(self) -> Path:
@@ -628,6 +691,21 @@ class EvolutionRunner:
             logger.info(f"Results directory: {self.results_dir}")
             logger.info(f"Log file: {log_filename}")
             logger.info("=" * 80)
+
+        unsupported = [
+            name
+            for name, value in [
+                ("max_api_cost", evo_config.max_api_cost),
+                ("max_failed_generations", evo_config.max_failed_generations),
+                ("run_fingerprint", evo_config.run_fingerprint),
+            ]
+            if value is not None
+        ]
+        if unsupported:
+            logger.warning(
+                f"EvolutionRunner ignores {', '.join(unsupported)}: "
+                "only TunaEvolutionRunner supports the run safeguards."
+            )
 
         # Check if we are resuming a run
         resuming_run = False
@@ -1962,12 +2040,12 @@ class TunaEvolutionRunner:
         # Queue for managing parallel jobs
         self.running_jobs: List[RunningJob] = []
         self.best_program_id: Optional[str] = None
-        self.next_generation_to_submit = 0
         self.semaphore = ReadableSemaphore(self.evo_config.max_parallel_jobs)
+        # 'api_budget' or 'circuit_breaker' once the run decided to stop early
+        self.stop_reason: Optional[str] = None
 
+        resuming_run = self._resume_or_start(resuming_run)
         if resuming_run:
-            self.completed_generations = self.db.last_iteration + 1
-            self.next_generation_to_submit = self.completed_generations
             logger.info("=" * 80)
             logger.info("RESUMING PREVIOUS EVOLUTION RUN")
             logger.info("=" * 80)
@@ -1980,11 +2058,178 @@ class TunaEvolutionRunner:
             self._update_best_solution()
             # Restore meta memory state when resuming
             self._restore_meta_memory()
-        else:
-            self.completed_generations = 0
 
         # Save experiment configuration to a YAML file
         self._save_experiment_config(evo_config, job_config, db_config)
+
+    def _resume_or_start(self, resuming_run: bool) -> bool:
+        """Sets up the state of the run from its database: the generation
+        counters, the run fingerprint and the cost already spent.
+
+        Args:
+            resuming_run: whether the database of the run already existed.
+
+        Returns:
+            Whether the run is resumed: a database without any program (the
+            previous process stopped during generation 0) starts a new run.
+
+        Raises:
+            RunFingerprintMismatch: if the run fingerprint of the configuration
+                differs from the database's (see `_check_run_fingerprint`).
+        """
+        if resuming_run and self.db._count_programs_in_db() == 0:
+            logger.warning(
+                f"The database {self.db.config.db_path} holds no program (the "
+                "previous run stopped during generation 0): starting a new run "
+                "instead of resuming it."
+            )
+            resuming_run = False
+
+        self._check_run_fingerprint(resuming_run)
+
+        if resuming_run:
+            self.completed_generations = self.db.last_iteration + 1
+            # Generations below this one were left by an earlier process
+            self._resume_boundary = self.completed_generations
+            self._log_inherited_incomplete_generations()
+            spent_before = cost_of_programs(self.db.get_all_program_metadata())
+        else:
+            self.completed_generations = 0
+            self._resume_boundary = 0
+            spent_before = 0.0
+        self.next_generation_to_submit = self.completed_generations
+
+        self.cost_ledger = CostLedger(self.evo_config.max_api_cost, spent_before=spent_before)
+        if self.evo_config.max_api_cost is not None:
+            logger.info(
+                f"API cost cap: ${self.evo_config.max_api_cost:.2f}, "
+                f"estimated spend so far: ${spent_before:.4f}"
+            )
+        return resuming_run
+
+    def _check_run_fingerprint(self, resuming_run: bool) -> None:
+        """Stamps the run fingerprint of the configuration into the database,
+        or, when resuming, checks that it is the one stamped there.
+
+        A database without a stamp (made before stamps existed, or without a
+        fingerprint) is stamped. A resumed run whose fingerprint differs from
+        the stamp, or declares none when there is one, is refused unless
+        `evo_config.allow_fingerprint_mismatch` is set; then it is re-stamped.
+        """
+        current = self.evo_config.run_fingerprint
+        if not resuming_run:
+            self.db.set_metadata_value(FINGERPRINT_METADATA_KEY, dump_fingerprint(current))
+            return
+
+        stored_text = self.db.get_metadata_value(FINGERPRINT_METADATA_KEY)
+        stored = normalize_fingerprint(json.loads(stored_text)) if stored_text else None
+        if stored is None:
+            if current is not None:
+                logger.info("The database has no run fingerprint: stamping it with the configuration's.")
+                self.db.set_metadata_value(FINGERPRINT_METADATA_KEY, dump_fingerprint(current))
+            return
+
+        differences = fingerprint_differences(stored, current)
+        if not differences:
+            return
+        details = "\n".join(f"  - {difference}" for difference in differences)
+        if not self.evo_config.allow_fingerprint_mismatch:
+            raise RunFingerprintMismatch(
+                f"The run in {self.results_dir} was started with a different run "
+                f"fingerprint, so its scores may not be comparable:\n{details}\n"
+                "Use a new results directory, or set "
+                "evo_config.allow_fingerprint_mismatch=true to resume it anyway."
+            )
+        logger.warning(
+            "Resuming despite a different run fingerprint "
+            f"(allow_fingerprint_mismatch is set):\n{details}"
+        )
+        if current is not None:
+            self.db.set_metadata_value(FINGERPRINT_METADATA_KEY, dump_fingerprint(current))
+
+    def _expected_programs(self, generation: int) -> int:
+        """The number of programs of a complete generation in the database."""
+        if generation == 0:
+            return self.db.config.num_islands
+        return self.evo_config.num_branches_per_generation
+
+    def _log_inherited_incomplete_generations(self) -> None:
+        """Warns about the generations an earlier process left incomplete: they
+        are never resubmitted, and count as finished."""
+        for gen_id in range(self._resume_boundary):
+            found = len(self.db.get_programs_by_generation(generation=gen_id))
+            expected = self._expected_programs(gen_id)
+            if found < expected:
+                logger.warning(
+                    f"Generation {gen_id} has {found}/{expected} programs: an "
+                    "earlier process stopped before it finished. It counts as "
+                    "finished."
+                )
+
+    def _failed_generations_streak(self) -> int:
+        """The number of the newest completed generations in a row without a
+        correct program, among those completed by this process."""
+        has_correct = self.db.get_generations_with_correct_program(
+            self._resume_boundary, self.completed_generations
+        )
+        newest_first = [
+            has_correct.get(gen_id, False)
+            for gen_id in range(self.completed_generations - 1, self._resume_boundary - 1, -1)
+        ]
+        return failed_generations_streak(newest_first)
+
+    def _check_stop_conditions(self) -> None:
+        """Decides whether the run should start no new generation: the cost cap
+        is reached, or the circuit breaker trips."""
+        if self.stop_reason is not None:
+            return
+        if self.cost_ledger.exhausted():
+            spent = self.cost_ledger.total
+            self._stop(
+                "api_budget",
+                f"API cost cap reached: estimated spend ${spent:.4f} >= "
+                f"${self.cost_ledger.max_cost:.4f}.",
+            )
+            return
+        limit = self.evo_config.max_failed_generations
+        if limit is not None:
+            streak = self._failed_generations_streak()
+            if streak >= limit:
+                self._stop(
+                    "circuit_breaker",
+                    f"Circuit breaker: the last {streak} completed generations "
+                    f"have no correct program (max_failed_generations: {limit}). "
+                    "Check the API keys, the models and the evaluation harness.",
+                )
+
+    def _stop(self, reason: str, message: str) -> None:
+        """Starts no new generation from now on; the ones in flight finish."""
+        self.stop_reason = reason
+        self._stop_message = message
+        in_flight = self.next_generation_to_submit - self.completed_generations
+        logger.warning(
+            f"{message} Stopping the run: no new generation is started, "
+            f"{in_flight} generation(s) in flight will finish."
+        )
+        self._write_stop_record(finished=in_flight == 0)
+
+    def _write_stop_record(self, finished: bool) -> None:
+        """Writes why the run stopped to its stop record file (rewritten once
+        the generations in flight have finished)."""
+        details: Dict[str, Any] = {
+            "completed_generations": self.completed_generations,
+            "num_generations": self.evo_config.num_generations,
+            "generations_in_flight_finished": finished,
+            "cost": self.cost_ledger.snapshot(),
+        }
+        if self.stop_reason == "circuit_breaker":
+            details["max_failed_generations"] = self.evo_config.max_failed_generations
+            details["failed_generations_streak"] = self._failed_generations_streak()
+        path = Path(self.results_dir) / STOP_FILES[self.stop_reason]
+        try:
+            write_json_record(path, stop_record(self.stop_reason, self._stop_message, **details))
+        except OSError as error:
+            logger.warning(f"Could not write the stop record {path}: {error}")
 
     def _save_experiment_config(
         self,
@@ -2044,6 +2289,10 @@ class TunaEvolutionRunner:
             num_steps:
                 The number of additional generations that should be produced.
         """
+        if self.stop_reason is not None:
+            logger.warning(f"The run has stopped ({self.stop_reason}): not starting any generation.")
+            return None
+
         max_jobs = self.evo_config.max_parallel_jobs
         target_gens = min(
             self.evo_config.num_generations,
@@ -2081,11 +2330,24 @@ class TunaEvolutionRunner:
                 if self.completed_generations >= target_gens:
                     break
 
-                # Submit new jobs to fill the queue (only if we have capacity)
-                if (
+                can_submit = (
                     len(self.running_jobs) + self.semaphore.waiting_count < max_jobs
                     and self.next_generation_to_submit < target_gens
-                ):
+                )
+                if can_submit:
+                    # Checked before starting each generation only: the
+                    # generations in flight always finish
+                    self._check_stop_conditions()
+
+                if self.stop_reason is not None:
+                    # Every generation started has finished: nothing is in flight
+                    if (
+                        self.completed_generations >= self.next_generation_to_submit
+                        and not self.running_jobs
+                    ):
+                        break
+                elif can_submit:
+                    # Submit new jobs to fill the queue
                     tg.create_task(self._submit_new_generation())
 
                 # Wait a bit before checking again
@@ -2094,6 +2356,24 @@ class TunaEvolutionRunner:
             # All jobs are now handled by the main loop above
 
         logger.info("All pending generations completed, exiting evolution runner...")
+        logger.info(
+            f"Estimated API cost of the run so far: ${self.cost_ledger.total:.4f} "
+            f"(this process: ${self.cost_ledger.spent_this_process:.4f})"
+        )
+
+        if self.stop_reason is not None:
+            self._write_stop_record(finished=True)
+        if (
+            self.stop_reason is not None
+            and self.completed_generations < self.evo_config.num_generations
+        ):
+            self._save_meta_memory()
+            logger.warning(
+                f"Run stopped early ({self.stop_reason}) after "
+                f"{self.completed_generations}/{self.evo_config.num_generations} generations: "
+                f"see {STOP_FILES[self.stop_reason]} in {self.results_dir}"
+            )
+            return None
 
         if self.completed_generations == self.evo_config.num_generations:
             # Perform final meta summary for any remaining unprocessed programs
@@ -2127,6 +2407,10 @@ class TunaEvolutionRunner:
                 llm_kwargs=llm_kwargs,
                 msg_history=msg_history,
             )
+            # an empty reply is paid for too
+            if response is not None and response.cost:
+                total_costs += response.cost
+                self.cost_ledger.charge("api", response.cost)
             if response is None or response.content is None:
                 self.logger.info(
                     f"  INITIAL PROGRAM ATTEMPT {attempt + 1}/"
@@ -2144,7 +2428,6 @@ class TunaEvolutionRunner:
                 else:
                     break
 
-            total_costs += response.cost or 0
             initial_code = extract_between(
                 response.content,
                 f"```{self.evo_config.language}",
@@ -2199,10 +2482,10 @@ class TunaEvolutionRunner:
 
     async def _run_generation_0(self):
         """Setup and run generation 0 to initialize the database."""
-        initial_dir = f"{self.results_dir}/{FOLDER_PREFIX}_0_branch_0"
+        initial_dir = str(self._program_dir(generation=0, branch_id=0))
         Path(initial_dir).mkdir(parents=True, exist_ok=True)
         exec_fname = f"{initial_dir}/main.{self.lang_ext}"
-        results_dir = f"{self.results_dir}/{FOLDER_PREFIX}_0_branch_0/results"
+        results_dir = f"{initial_dir}/results"
         Path(results_dir).mkdir(parents=True, exist_ok=True)
 
         api_costs = 0.0
@@ -2289,46 +2572,51 @@ class TunaEvolutionRunner:
         self.meta_summarizer.add_evaluated_program(db_program)
 
         # Check if we should update meta memory after adding this program
-        if self.meta_summarizer.should_update_meta(self.evo_config.meta_rec_interval):
-            logger.info(
-                f"Updating meta memory after processing "
-                f"{len(self.meta_summarizer.evaluated_since_last_meta)} programs..."
-            )
-            best_program = self.db.get_best_program()
-            updated_recs, meta_cost = self.meta_summarizer.update_meta_memory(
-                best_program
-            )
-            if updated_recs:
-                # Write meta output file for generation 0
-                self.meta_summarizer.write_meta_output(str(self.results_dir))
-                # Store meta cost for tracking
-                if meta_cost > 0:
-                    logger.info(
-                        f"Meta recommendation generation cost: ${meta_cost:.4f}"
-                    )
-                    # Add meta cost to this program's metadata (the one that triggered the update)
-                    if db_program.metadata is None:
-                        db_program.metadata = {}
-                    db_program.metadata["meta_cost"] = meta_cost
-                    # Update the program in the database with the new metadata
-                    import json
-
-                    metadata_json = json.dumps(db_program.metadata)
-                    self.db.cursor.execute(
-                        "UPDATE programs SET metadata = ? WHERE id = ?",
-                        (metadata_json, db_program.id),
-                    )
-                    self.db.conn.commit()
+        self._maybe_update_meta_memory(db_program)
 
         # Save meta memory state after each job completion
         self._save_meta_memory()
 
+    def _maybe_update_meta_memory(self, db_program: Program) -> None:
+        """Updates the meta-recommendations if it is time to, after adding
+        `db_program` to the database, and records the cost of the update."""
+        if not self.meta_summarizer.should_update_meta(self.evo_config.meta_rec_interval):
+            return
+        logger.info(
+            f"Updating meta memory after processing "
+            f"{len(self.meta_summarizer.evaluated_since_last_meta)} programs..."
+        )
+        best_program = self.db.get_best_program()
+        updated_recs, meta_cost = self.meta_summarizer.update_meta_memory(best_program)
+        if updated_recs:
+            self.meta_summarizer.write_meta_output(str(self.results_dir))
+        if not meta_cost or meta_cost <= 0:
+            return
+        # Charged and recorded even if the update failed: its queries were paid for
+        self.cost_ledger.charge("meta", meta_cost)
+        logger.info(f"Meta recommendation generation cost: ${meta_cost:.4f}")
+        # Recorded on the program that triggered the update, the record the
+        # cost of the run is rebuilt from after a restart
+        metadata = dict(db_program.metadata or {})
+        metadata["meta_cost"] = metadata.get("meta_cost", 0.0) + meta_cost
+        db_program.metadata = metadata
+        self.db.cursor.execute(
+            "UPDATE programs SET metadata = ? WHERE id = ?",
+            (json.dumps(metadata), db_program.id),
+        )
+        self.db.conn.commit()
+
     def _update_completed_generations(self):
         """
         Update the count of completed generations from the database.
-        A generation `g` is considered complete if all generations from 0..g
-        have at least one program in the database. This ensures the count
-        advances sequentially without gaps.
+        The count is the number of generations from 0 up to the first one that
+        is not complete, so it advances sequentially without gaps.
+
+        Every branch of a generation adds exactly one program, even if its
+        patch or its evaluation failed, so a generation of this process is
+        complete once it has all of them. A generation left incomplete by an
+        earlier process (below `self._resume_boundary`) is never resubmitted:
+        it counts as complete.
         """
         last_gen = self.db.last_iteration
         if last_gen == -1:
@@ -2338,7 +2626,10 @@ class TunaEvolutionRunner:
         # Check for contiguous generations from 0 up to last_gen
         completed_up_to = 0
         for gen_id in range(last_gen + 1):
-            target = self.db.config.num_islands if gen_id == 0 else self.evo_config.num_branches_per_generation
+            if gen_id < self._resume_boundary:
+                completed_up_to = gen_id + 1
+                continue
+            target = self._expected_programs(gen_id)
             num_programs = len(self.db.get_programs_by_generation(generation=gen_id))
             self.logger.info(f"Gen {gen_id} has {num_programs}/{target} programs in the database")
             if num_programs == target:
@@ -2493,36 +2784,7 @@ class TunaEvolutionRunner:
         self.meta_summarizer.add_evaluated_program(db_program)
 
         # Check if we should update meta memory after adding this program
-        if self.meta_summarizer.should_update_meta(self.evo_config.meta_rec_interval):
-            logger.info(
-                f"Updating meta memory after processing "
-                f"{len(self.meta_summarizer.evaluated_since_last_meta)} programs..."
-            )
-            best_program = self.db.get_best_program()
-            updated_recs, meta_cost = self.meta_summarizer.update_meta_memory(
-                best_program
-            )
-            if updated_recs:
-                # Write meta output file using accumulated program count
-                self.meta_summarizer.write_meta_output(str(self.results_dir))
-                # Store meta cost for tracking
-                if meta_cost > 0:
-                    logger.info(
-                        f"Meta recommendation generation cost: ${meta_cost:.4f}"
-                    )
-                    # Add meta cost to this program's metadata (the one that triggered the update)
-                    if db_program.metadata is None:
-                        db_program.metadata = {}
-                    db_program.metadata["meta_cost"] = meta_cost
-                    # Update the program in the database with the new metadata
-                    import json
-
-                    metadata_json = json.dumps(db_program.metadata)
-                    self.db.cursor.execute(
-                        "UPDATE programs SET metadata = ? WHERE id = ?",
-                        (metadata_json, db_program.id),
-                    )
-                    self.db.conn.commit()
+        self._maybe_update_meta_memory(db_program)
 
         if self.llm_selection is not None:
             if "model_name" not in db_program.metadata:
@@ -2568,8 +2830,14 @@ class TunaEvolutionRunner:
         # Save meta memory state after each job completion
         self._save_meta_memory()
 
+    def _program_dir(self, generation: int, branch_id: int) -> Path:
+        """The folder of a program's files (see `program_dirname`)."""
+        return Path(self.results_dir) / program_dirname(
+            generation, branch_id, self.evo_config.num_branches_per_generation
+        )
+
     def _update_best_solution(self):
-        """Checks and updates the best program."""
+        """Checks and updates the best program, and copies its folder to `best/`."""
         best_programs = self.db.get_top_programs(n=1, correct_only=True)
         if not best_programs:
             self.logger.debug(
@@ -2584,13 +2852,18 @@ class TunaEvolutionRunner:
 
         self.best_program_id = best_program.id
 
-        source_dir = f"{self.results_dir}/{FOLDER_PREFIX}_{best_program.generation}_branch_{best_program.branch_id}"
+        source_dir = self._program_dir(best_program.generation, best_program.branch_id or 0)
         best_dir = Path(self.results_dir) / "best"
 
-        if best_dir.exists():
-            shutil.rmtree(best_dir)
+        if not source_dir.is_dir():
+            logger.warning(
+                f"New best program (gen {best_program.generation} branch "
+                f"{best_program.branch_id}, id {best_program.id[:6]}...), but its "
+                f"folder {source_dir} is missing: {best_dir} is not updated."
+            )
+            return
 
-        shutil.copytree(source_dir, best_dir)
+        replace_with_copy(source_dir, best_dir)
 
         self.logger.info(
             f"New best program found: gen {best_program.generation} branch {best_program.branch_id}, "
@@ -2632,6 +2905,8 @@ class TunaEvolutionRunner:
         else:
             code_embedding = []
             e_cost = 0.0
+        # The only place embeddings are paid for: charged here, once
+        self.cost_ledger.charge("embedding", e_cost)
         return code_embedding, e_cost
 
     def _print_metadata_table(self, meta_data: dict, generation: int, branch_id: int):

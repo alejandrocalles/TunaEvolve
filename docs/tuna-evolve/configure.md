@@ -128,6 +128,40 @@ Say clearly that it is a lower bound: it leaves out LLM queries, vLLM
 start-ups and training, and evolved programs can be slower than the initial
 one.
 
+### Safeguards for unattended runs
+
+For a run that uses paid APIs or runs unattended on a cluster, suggest the two
+safeguards. Both are off by default.
+
+- `evo_config.max_api_cost`: a cap on the estimated API cost of the run, in
+  the unit of the pricing table (`shinka/llm/models/pricing.py`, USD). Once it
+  is reached, no new generation starts; the generations already started
+  finish, so the final cost can go a little past the cap. The cost is rebuilt
+  from the database when a run is resumed, so a restart doesn't reset it.
+  Costs are estimates from token counts: keep a margin below the real budget.
+- `evo_config.max_failed_generations`: stop after this many completed
+  generations in a row without a correct program, the sign of a wrong key, an
+  unreachable model or a broken evaluation. Only the generations of the
+  current process count, so a restart after a fix starts afresh.
+
+A stopped run writes `budget_stop.json` or `breaker_stop.json` to its results
+directory, with the reason, the generations completed and the cost. It
+neither trains nor starts another evolution period.
+
+### Resuming a run
+
+A run without training is resumed by launching it again with the same
+`run_name` (its directory is `results/<exp_name>/<run_name><variant_suffix>`).
+A run with training can't be resumed: its checkpoints would be overwritten
+(see the common errors). Generations left half-finished by the stopped
+process count as finished. A results directory whose database has
+no program yet (the run stopped during generation 0) starts a new run.
+
+The task's `evo_config.run_fingerprint` (see [new-task.md](./new-task.md))
+is stamped into the database: a run is not resumed if it changed, since its
+scores would not be comparable. If the change is intended, set
+`evo_config.allow_fingerprint_mismatch=true`.
+
 ## Step 5: Training
 
 Ask only:
@@ -274,6 +308,8 @@ to `vllm_logs/` inside it, in a folder per evolution period with training
 | CUDA out of memory during training | Enable LoRA, set `gradient_checkpointing: true`, lower `batch_size` (raise `gradient_accumulation_steps`), or use more GPUs with `fsdp`. Lowering `max_length` also helps, but pairs longer than it are dropped or cut short: check the training warnings. |
 | `preference pairs are not trained on` or `have replies cut short` | Their prompt and reply are longer than `max_length`: raise it to the longest pair the warning reports. |
 | `Resuming training is not supported` | `base_output_dir` already has checkpoints; use a new run name. |
+| `was started with a different run fingerprint` | The resumed run's task, objective or evaluation budget changed (the message lists what). Use a new results directory, or set `evo_config.allow_fingerprint_mismatch=true` if the change is intended. |
+| The run ends early with `budget_stop.json` or `breaker_stop.json` in its directory | `max_api_cost` was reached, or `max_failed_generations` generations in a row had no correct program: the file says which. For the breaker, check the API keys, the models and the evaluation. |
 | `Found the logs of ... training period(s)` | `log_dir` already has the training logs of another run; use a new run name. |
 | `KeyError: 'GEMINI_API_KEY'` (or similar) | Key missing from `.env`. |
 | 401 / gated repository on download | `HF_TOKEN` missing or the model's license not accepted. |
