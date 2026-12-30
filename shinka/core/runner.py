@@ -42,6 +42,7 @@ from shinka.core.sampler import PromptSampler
 from shinka.core.summarizer import MetaSummarizer
 from shinka.core.novelty_judge import NoveltyJudge, AsyncNoveltyJudge
 from shinka.logo import print_gradient_logo
+from shinka.core.task_hooks import PostEvaluationHook, run_post_evaluation_hook
 
 FOLDER_PREFIX = "gen"
 
@@ -580,11 +581,18 @@ class EvolutionRunner:
         job_config: JobConfig,
         db_config: DatabaseConfig,
         verbose: bool = True,
+        post_evaluation_hook: Optional[PostEvaluationHook] = None,
     ):
+        """
+        Args:
+            post_evaluation_hook: Called after each evaluated program is added
+                to the database (see `shinka.core.task_hooks`).
+        """
         self.evo_config = evo_config
         self.job_config = job_config
         self.db_config = db_config
         self.verbose = verbose
+        self.post_evaluation_hook = post_evaluation_hook
 
         print_gradient_logo((255, 0, 0), (255, 255, 255))
         if evo_config.results_dir is None:
@@ -1022,6 +1030,7 @@ class EvolutionRunner:
         )
 
         self.db.add(db_program, verbose=True)
+        run_post_evaluation_hook(self.post_evaluation_hook, db_program, results_dir)
         if self.llm_selection is not None:
             if db_program.combined_score is not None:
                 self.llm_selection.set_baseline_score(db_program.combined_score)
@@ -1314,6 +1323,7 @@ class EvolutionRunner:
             },
         )
         self.db.add(db_program, verbose=True)
+        run_post_evaluation_hook(self.post_evaluation_hook, db_program, job.results_dir)
 
         # Add the evaluated program to meta memory tracking
         self.meta_summarizer.add_evaluated_program(db_program)
@@ -1781,11 +1791,18 @@ class TunaEvolutionRunner:
         job_config: JobConfig,
         db_config: DatabaseConfig,
         verbose: bool = True,
+        post_evaluation_hook: Optional[PostEvaluationHook] = None,
     ):
+        """
+        Args:
+            post_evaluation_hook: Called after each evaluated program is added
+                to the database (see `shinka.core.task_hooks`).
+        """
         self.evo_config = evo_config
         self.job_config = job_config
         self.db_config = db_config
         self.verbose = verbose
+        self.post_evaluation_hook = post_evaluation_hook
 
         print_gradient_logo((255, 0, 0), (255, 255, 255))
         if evo_config.results_dir is None:
@@ -2256,6 +2273,7 @@ class TunaEvolutionRunner:
         )
 
         self.db.add(db_program, verbose=True)
+        run_post_evaluation_hook(self.post_evaluation_hook, db_program, results_dir)
         if self.llm_selection is not None:
             if db_program.combined_score is not None:
                 self.llm_selection.set_baseline_score(db_program.combined_score)
@@ -2469,6 +2487,7 @@ class TunaEvolutionRunner:
             },
         )
         self.db.add(db_program, verbose=True)
+        run_post_evaluation_hook(self.post_evaluation_hook, db_program, job.results_dir)
 
         # Add the evaluated program to meta memory tracking
         self.meta_summarizer.add_evaluated_program(db_program)

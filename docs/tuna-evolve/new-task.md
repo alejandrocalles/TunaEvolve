@@ -190,5 +190,9 @@ Run these yourself and fix any problem before going back to configure.md:
    `uv run main.py task@_global_=<name> --cfg job` prints the configuration
    without running anything.
 
+If the task needs to check something at launch, build its system message from
+code, or act on each evaluated program, see the optional
+[task hooks](./overview.md#task-hooks).
+
 Then return to step 3 of [configure.md](./configure.md), and use
 `override /task@_global_: <name>` in the variant file.

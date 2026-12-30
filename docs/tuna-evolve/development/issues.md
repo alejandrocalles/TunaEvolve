@@ -114,3 +114,45 @@ inspirations together when islands are not kept separate.
 archive is back within `archive_size`, instead of swapping one for one. Or
 reject a configuration where `archive_size < num_islands`, if every island
 needs its copy in the archive.
+
+## The toolkit's weight enumerator is slower in numba than in C
+
+**Where:** `examples/linear_codes_tk/fast_weight.py`, used by every exact score
+of the toolkit task (`lc_score.py`).
+
+**Issue:** the toolkit's original enumerator was written in C (OpenMP, loaded
+with ctypes, compiled on first use with `-march=native`). It was ported to
+numba to drop the need for a C compiler on the evaluation nodes, the crash of
+a library compiled with `-march=native` on a node with an older CPU, and the
+silent fallback to numpy. The port computes the same results, but is slower.
+
+**Evidence:** on an 8-thread Intel Core i5-1135G7, with random codes, C
+compiled with `-O3 -march=native -fopenmp` (times vary by about ±20% between
+runs on this laptop):
+
+| Function | Code | C, 1 / 8 threads | numba, 1 / 8 threads |
+|---|---|---|---|
+| `weight_distribution` | [256, 24] | 56 / 16 ms | 62 / 17 ms |
+| `weight_distribution` | [512, 26] | 223 / 61 ms | 401 / 89 ms |
+| `min_distance` | [200, 21] | 6 / 2.0 ms | 8 / 2.9 ms |
+| `weight_vector` | [256, 24] | 41 / 30 ms | 53 / 17 ms |
+| `min_distance_batch` | 64 × [120, 18] | 44 / 12 ms | 69 / 18 ms |
+| `min_distance`, per call | [50, 12] | 32 / 24 µs | 42 / 33 µs |
+
+Numba is 1.1 to 1.9 times slower, except for `weight_vector` with 8 threads,
+where it is faster. Each evaluation also loads the compiled functions from
+numba's cache (about 0.25 s), or compiles them (about 5 s) on a CPU it hasn't
+seen. The effect on the search hasn't been seen yet: an evaluation of the
+starting program on [200, 21] (3 seeds of 20 s) found the same codes with
+both. The numpy fallback found codes one unit of distance worse.
+
+**Proposed fix:** go back to the C enumerator, compiled with
+`-O3 -mpopcnt -fopenmp` instead of `-march=native`. Counting bits is the hot
+instruction: with `-mpopcnt`, the speed is that of `-march=native` within
+about 20% either way, and the library runs on any x86-64 CPU from about 2008
+on. With plain `-O3`, the compiler counts bits in software, which is 2 to 4
+times slower. Fall back to `-O3 -mpopcnt` without OpenMP, then to `-O3` for
+compilers that reject `-mpopcnt` (e.g. on ARM), and keep the numba port where
+no C compiler is available, in place of numpy.
+The C source isn't in this repository: it comes with the toolkit's original
+version, from its author (see `examples/linear_codes_tk/README.md`).

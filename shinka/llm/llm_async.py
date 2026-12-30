@@ -61,11 +61,20 @@ class AsyncLLMClient:
                 name must be compatible with the function `get_llm_client`
                 in `shinka/llm/client.py`.
             temperatures:
-                The temperature(s) for generation. If a list,
-                its length should match the number of model names provided.
+                The temperature(s) for generation. If a list, one of them is
+                drawn at random for each query, independently of the model
+                drawn: a value can't be tied to a model. Reasoning models
+                get 1.0 instead, and models that reject sampling parameters
+                get none.
             max_tokens:
-                The maximum number of tokens. If a list,
-                its length should match the number of models names provided.
+                The maximum number of output tokens. If a list, one of them
+                is drawn at random for each query, independently of the
+                model drawn: a value can't be tied to a model. Claude models
+                that think are capped at 16384.
+            reasoning_efforts:
+                The reasoning effort(s) of reasoning models ("auto" keeps
+                the model's default). If a list, one of them is drawn at
+                random for each query, independently of the model drawn.
         """
         self.temperatures = temperatures
         self.max_tokens = max_tokens

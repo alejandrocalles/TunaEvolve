@@ -1,143 +1,116 @@
-"""
-Evaluator for linear codes
+"""Evaluator of the linear codes task.
+
+The program's `run_codes()` returns a generator matrix and the weight
+distribution of its code. The evaluator checks the matrix, computes the weight
+distribution itself and scores the code from it (see `objective.py`). A
+reported distribution that differs from the computed one is recorded in the
+private metrics, and never used.
+
+Run on its own from the repository root:
+`uv run python -m examples.linear_codes.evaluate --results_dir <dir>`.
 """
 
-import os
-import json
 import argparse
-import numpy as np
-import galois
-from typing import Tuple, Optional, List, Dict, Any
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
+import galois
+import numpy as np
+
+from examples.linear_codes.objective import minimum_distance, softlex_score
 from shinka.core import run_shinka_eval
 
-def adapted_validate_codes(
-    run_output: Tuple[np.ndarray, List[float], int],
-    atol=1e-6,
-) -> Tuple[bool, Optional[str]]:
-    """
-    Validates linear codes results based on the output of 'run_codes'.
-
-    Args:
-        run_output: Tuple (centers, radii, reported_sum) from run_codes.
-
-    Returns:
-        (is_valid: bool, error_message: Optional[str])
-    """
-    code, weight_dist, minimum_dist = run_output
-
-    n=50
-    k=12
-    galois_code = galois.GF(2)(code)
-
-    if not isinstance(code, np.ndarray):
-        return False, f"OUTPUT_STRUCT ERROR: The output structure is not a numpy array: {code}"
-    if not code.shape == (k, n):
-        return False, f"SIZE ERROR: The output structure is not of the right size: {code}"
-    if np.linalg.matrix_rank(galois_code) != k:
-        return False, f"RANK ERROR: The output structure is a degenerate matrix: {code}"
-    return True, "All the checks were passed, continuing"
+LENGTH = 50
+DIMENSION = 12
+DISTANCE_CAP = 18
+SCORE_BASE = 2**DIMENSION
 
 
-def get_linear_codes_kwargs(run_index: int) -> Dict[str, Any]:
-    """Provides keyword arguments for linear codes runs (none needed)."""
-    return {}
+def weight_distribution(generator: np.ndarray) -> np.ndarray:
+    """A_0, ..., A_n: the number of codewords of each weight."""
+    dimension, length = generator.shape
+    messages = (np.arange(2**dimension)[:, None] >> np.arange(dimension)) & 1
+    weights = (messages @ generator.astype(np.int64) % 2).sum(axis=1)
+    return np.bincount(weights, minlength=length + 1)
 
-def aggregate_linear_codes_metrics(
-    results: List[Tuple[np.ndarray, List[float], int]], results_dir: str
-) -> Dict[str, Any]:
-    """
-    Aggregates metrics for linear codes. Assumes num_runs=1.
-    Saves extra.npz with detailed coding information. 
-    """
-    if not results:
-        return {"combined_score": None, "error": "No results to aggregate"}
-    dist=18
-    code, weight_dist, minimum_dist = results[0]
-    new_score = - sum([weight_dist[j] * 0.92 ** (j + 1) for j in range(1, dist+1)])
-    weight_dist=np.array(weight_dist)
 
-    public_metrics = {
-        "minimum_dist": minimum_dist,
-        "new_score": new_score,
-    }
-    private_metrics = {
-        "new_score": new_score,
-    }
-    metrics = {
-        "combined_score": new_score,
-        "public": public_metrics,
-        "private": private_metrics,
-    }
+def generator_matrix_error(generator: Any) -> Optional[str]:
+    """Why `generator` isn't a valid generator matrix of the task, or `None`."""
+    if not isinstance(generator, np.ndarray):
+        return f"it must be a numpy array, got {type(generator).__name__}"
+    if generator.dtype != np.bool_ and not np.issubdtype(generator.dtype, np.integer):
+        return f"its entries must be integers, got dtype {generator.dtype}"
+    if generator.shape != (DIMENSION, LENGTH):
+        return f"its shape must be ({DIMENSION}, {LENGTH}), got {generator.shape}"
+    if not np.isin(generator, (0, 1)).all():
+        return "its entries must be 0 or 1"
+    rank = np.linalg.matrix_rank(galois.GF(2)(np.asarray(generator, dtype=np.uint8)))
+    if rank != DIMENSION:
+        return f"its rank over GF(2) must be {DIMENSION}, got {rank}"
+    return None
 
-    extra_file = os.path.join(results_dir, "extra.npz")
+
+def validate(run_output: Any) -> Tuple[bool, Optional[str]]:
+    if not isinstance(run_output, tuple) or len(run_output) != 2:
+        return False, "run_codes() must return a tuple (generator matrix, weight distribution)"
+    error = generator_matrix_error(run_output[0])
+    if error is not None:
+        return False, f"Invalid generator matrix: {error}"
+    return True, None
+
+
+def same_distribution(reported: Any, computed: np.ndarray) -> bool:
     try:
-        np.savez(
-            extra_file,
-            code=code,
-            weight_dist=weight_dist,
-            minimum_dist=minimum_dist,
-            new_score=new_score,
-        )
-        print(f"Detailed coding data saved to {extra_file}")
-    except Exception as e:
-        print(f"Error saving extra.npz: {e}")  
-        metrics["extra_npz_save_error"] = str(e)
-
-    return metrics
+        reported = np.asarray(reported, dtype=np.int64)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return reported.shape == computed.shape and np.array_equal(reported, computed)
 
 
-def main(program_path: str, results_dir: str):
-    """Runs the linear codes evaluation using shinka.eval."""
-    print(f"Evaluating program: {program_path}")
-    print(f"Saving results to: {results_dir}")
+def aggregate(results: List[Any], results_dir: str) -> Dict[str, Any]:
+    run_output = results[0]
+    if not validate(run_output)[0]:
+        # run_shinka_eval reports the validation error, and the program gets no score
+        return {"combined_score": None}
+    generator = np.array(run_output[0].view(np.ndarray), dtype=np.uint8)
+    distribution = weight_distribution(generator)
+    distance = minimum_distance(distribution)
+    reported_matches = same_distribution(run_output[1], distribution)
+    if not reported_matches:
+        print("The weight distribution reported by the program differs from the computed one.")
+    np.savez(Path(results_dir) / "extra.npz", generator_matrix=generator, weight_distribution=distribution)
+    return {
+        "combined_score": softlex_score(distribution, DISTANCE_CAP, SCORE_BASE),
+        "public": {
+            "minimum_distance": distance,
+            "minimum_weight_codewords": int(distribution[distance]),
+        },
+        "private": {
+            "weight_distribution": distribution.tolist(),
+            "reported_weight_distribution_matches": reported_matches,
+        },
+    }
+
+
+def main(program_path: str, results_dir: str) -> None:
     os.makedirs(results_dir, exist_ok=True)
-
-    num_experiment_runs = 1
-
-    # Define a nested function to pass results_dir to the aggregator
-    def _aggregator_with_context(
-        r: List[Tuple[np.ndarray, List[float], int]],
-    ) -> Dict[str, Any]:
-        return aggregate_linear_codes_metrics(r, results_dir)
-    metrics, correct, error_msg = run_shinka_eval(
+    metrics, correct, error = run_shinka_eval(
         program_path=program_path,
         results_dir=results_dir,
         experiment_fn_name="run_codes",
-        num_runs=num_experiment_runs,
-        get_experiment_kwargs=get_linear_codes_kwargs,
-        validate_fn=adapted_validate_codes,
-        aggregate_metrics_fn=_aggregator_with_context,
+        num_runs=1,
+        get_experiment_kwargs=lambda _: {},
+        validate_fn=validate,
+        aggregate_metrics_fn=lambda results: aggregate(results, results_dir),
     )
-    if correct:
-        print("Evaluation and Validation completed successfully.")
-    else:
-        print(f"Evaluation or Validation failed: {error_msg}")
-
-    print("Metrics:")
-    for key, value in metrics.items():
-        if isinstance(value, str) and len(value) > 100:
-            print(f"  {key}: <string_too_long_to_display>")
-        else:
-            print(f"  {key}: {value}")
+    print(f"Correct: {correct}" + (f" ({error})" if error else ""))
+    print(f"Metrics: {metrics}")
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Linear codes evaluator using shinka.eval"
-    )
-    parser.add_argument(
-        "--program_path",
-        type=str,
-        default="initial.py",
-        help="Path to program to evaluate (must contain 'run_codes')",
-    )
-    parser.add_argument(
-        "--results_dir",
-        type=str,
-        default="results",
-        help="Dir to save results (metrics.json, correct.json, extra.npz)",
-    )
-    parsed_args = parser.parse_args()
-    print(parsed_args.program_path, parsed_args.results_dir)
-    main(parsed_args.program_path, parsed_args.results_dir)
+    parser = argparse.ArgumentParser(description="Evaluates a program of the linear codes task")
+    parser.add_argument("--program_path", default=str(Path(__file__).with_name("initial.py")))
+    parser.add_argument("--results_dir", default="results")
+    args = parser.parse_args()
+    main(args.program_path, args.results_dir)
