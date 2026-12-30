@@ -161,3 +161,9 @@ version, from its author (see `examples/linear_codes_tk/README.md`).
 
 Programs that never produce a valid patch are recorded as `invalid`
 with "No such file or directory" instead.
+
+## A made-up zero remains.
+
+`examples/novelty_generator/evaluate.py` still uses 0.0 when a judge's reply has no score, and marks the
+program as correct. It should fail the evaluation instead.
+
