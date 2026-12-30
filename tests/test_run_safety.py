@@ -488,20 +488,17 @@ def test_exhausted_budget_starts_no_generation(tmp_path, monkeypatch):
     assert record["generations_in_flight_finished"] is True
 
 
-def test_generations_in_flight_finish_after_the_budget_is_spent(tmp_path, monkeypatch):
-    """Each generation costs 1.0, charged when its single program is processed
-    a few loop iterations after it was submitted, with up to 3 in flight."""
+def run_with_fake_jobs(runner, monkeypatch, cost=1.0, correct=True, ticks=3):
+    """Replaces the submission, completion and processing of jobs: each
+    generation has a single program that costs `cost`, charged when it is
+    processed `ticks` loop iterations after it was submitted. Returns the
+    total spent at each submission."""
     original_sleep = asyncio.sleep
 
     async def no_wait(seconds):
         await original_sleep(0)
 
     monkeypatch.setattr(runner_module.asyncio, "sleep", no_wait)
-
-    runner = make_runner(tmp_path, num_branches_per_generation=1, max_parallel_jobs=3, max_api_cost=2.5)
-    runner._resume_or_start(resuming_run=False)
-    add_generation(runner.db, 0, 1)
-    runner.completed_generations = runner.next_generation_to_submit = 1
     runner._save_meta_memory = lambda: None
     spent_at_submission = []
 
@@ -509,7 +506,7 @@ def test_generations_in_flight_finish_after_the_budget_is_spent(tmp_path, monkey
         generation = runner.next_generation_to_submit
         runner.next_generation_to_submit += 1
         spent_at_submission.append(runner.cost_ledger.total)
-        runner.running_jobs.append(SimpleNamespace(generation=generation, ticks=3))
+        runner.running_jobs.append(SimpleNamespace(generation=generation, ticks=ticks))
 
     def check_completed():
         for job in runner.running_jobs:
@@ -519,8 +516,27 @@ def test_generations_in_flight_finish_after_the_budget_is_spent(tmp_path, monkey
         return done
 
     def process(job):
-        runner.cost_ledger.charge("api", 1.0)
-        runner.db.add(make_program(job.generation, metadata={"api_costs": 1.0}))
+        runner.cost_ledger.charge("api", cost)
+        runner.db.add(make_program(job.generation, correct=correct, metadata={"api_costs": cost}))
+
+    runner._submit_new_generation = submit
+    runner._check_completed_jobs = check_completed
+    runner._process_completed_job = process
+    return spent_at_submission
+
+
+def start_after_generation_0(tmp_path, **evo_config):
+    runner = make_runner(tmp_path, num_branches_per_generation=1, **evo_config)
+    runner._resume_or_start(resuming_run=False)
+    add_generation(runner.db, 0, 1)
+    runner.completed_generations = runner.next_generation_to_submit = 1
+    return runner
+
+
+def test_generations_in_flight_finish_after_the_budget_is_spent(tmp_path, monkeypatch):
+    """Each generation costs 1.0, with up to 3 in flight."""
+    runner = start_after_generation_0(tmp_path, max_parallel_jobs=3, max_api_cost=2.5)
+    spent_at_submission = run_with_fake_jobs(runner, monkeypatch)
 
     in_flight_at_stop = []
     original_stop = runner._stop
@@ -529,9 +545,6 @@ def test_generations_in_flight_finish_after_the_budget_is_spent(tmp_path, monkey
         in_flight_at_stop.append(runner.next_generation_to_submit - runner.completed_generations)
         original_stop(reason, message)
 
-    runner._submit_new_generation = submit
-    runner._check_completed_jobs = check_completed
-    runner._process_completed_job = process
     runner._stop = spy_stop
 
     asyncio.run(runner.run(num_steps=9))
@@ -549,3 +562,55 @@ def test_generations_in_flight_finish_after_the_budget_is_spent(tmp_path, monkey
     # a stopped run starts nothing more
     asyncio.run(runner.run(num_steps=9))
     assert len(spent_at_submission) == runner.completed_generations - 1
+
+
+def test_budget_spent_by_the_last_generations_of_a_period_stops_the_run(tmp_path, monkeypatch):
+    """The cap is crossed by the last generation of a `run(num_steps)` call:
+    the run stops before the launcher trains, not at the next period."""
+    runner = start_after_generation_0(tmp_path, max_parallel_jobs=2, max_api_cost=1.5)
+    spent_at_submission = run_with_fake_jobs(runner, monkeypatch)
+
+    asyncio.run(runner.run(num_steps=2))
+
+    assert spent_at_submission == [0.0, 0.0]
+    assert runner.completed_generations == 3
+    assert runner.stop_reason == "api_budget"
+    record = json.loads((tmp_path / BUDGET_STOP_FILE).read_text())
+    assert record["cost"]["spent"] == 2.0
+    assert record["completed_generations"] == 3
+    assert record["generations_in_flight_finished"] is True
+
+    asyncio.run(runner.run(num_steps=2))
+    assert len(spent_at_submission) == 2
+
+
+def test_failed_last_generations_of_a_period_trip_the_breaker(tmp_path, monkeypatch):
+    runner = start_after_generation_0(tmp_path, max_parallel_jobs=2, max_failed_generations=2)
+    spent_at_submission = run_with_fake_jobs(runner, monkeypatch, cost=0.0, correct=False)
+
+    asyncio.run(runner.run(num_steps=2))
+
+    assert runner.completed_generations == 3
+    assert runner.stop_reason == "circuit_breaker"
+    record = json.loads((tmp_path / BREAKER_STOP_FILE).read_text())
+    assert record["failed_generations_streak"] == 2
+    assert record["generations_in_flight_finished"] is True
+
+    asyncio.run(runner.run(num_steps=2))
+    assert len(spent_at_submission) == 2
+
+
+def test_run_ending_at_its_last_generation_is_not_stopped(tmp_path, monkeypatch):
+    """A run whose last generation crosses the cap has finished: it gets its
+    final summary, not a stop record."""
+    runner = start_after_generation_0(tmp_path, num_generations=3, max_parallel_jobs=2, max_api_cost=1.5)
+    run_with_fake_jobs(runner, monkeypatch)
+    summaries = []
+    runner.meta_summarizer = SimpleNamespace(perform_final_summary=lambda *args: summaries.append(args))
+
+    asyncio.run(runner.run(num_steps=5))
+
+    assert runner.completed_generations == 3
+    assert runner.stop_reason is None
+    assert summaries
+    assert not (tmp_path / BUDGET_STOP_FILE).exists()

@@ -697,7 +697,6 @@ class EvolutionRunner:
             for name, value in [
                 ("max_api_cost", evo_config.max_api_cost),
                 ("max_failed_generations", evo_config.max_failed_generations),
-                ("run_fingerprint", evo_config.run_fingerprint),
             ]
             if value is not None
         ]
@@ -705,6 +704,12 @@ class EvolutionRunner:
             logger.warning(
                 f"EvolutionRunner ignores {', '.join(unsupported)}: "
                 "only TunaEvolutionRunner supports the run safeguards."
+            )
+        if evo_config.run_fingerprint is not None:
+            # declared by the task, not chosen for this run: no warning
+            logger.info(
+                "EvolutionRunner doesn't check the task's run_fingerprint "
+                "on resume: only TunaEvolutionRunner does."
             )
 
         # Check if we are resuming a run
@@ -2354,6 +2359,15 @@ class TunaEvolutionRunner:
                 await asyncio.sleep(2)
 
             # All jobs are now handled by the main loop above
+
+        if (
+            self.stop_reason is None
+            and self.completed_generations < self.evo_config.num_generations
+        ):
+            # The generations finished since the last submission were never
+            # checked: check them before the launcher starts training. Every
+            # generation started has finished, so the stop record is final.
+            self._check_stop_conditions()
 
         logger.info("All pending generations completed, exiting evolution runner...")
         logger.info(

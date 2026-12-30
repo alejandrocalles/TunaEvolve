@@ -99,15 +99,16 @@ evo_config:
   job_type: "slurm_conda"
   # What defines the scores of this task: a run is not resumed under a
   # different one (see docs/tuna-evolve/configure.md). Keep it in step with
-  # the constants of examples/linear_codes/initial.py and evaluate.py.
+  # the constants LENGTH, DIMENSION and DISTANCE_CAP of
+  # examples/linear_codes/initial.py and evaluate.py.
   run_fingerprint:
     task: "linear_codes"
-    objective: "maximize -sum_{w=1}^{W} A_w * q^(w+1)"
+    objective: "softlex: maximize -log_B(1 + sum_{w=1}^{T} A_w * B^(T - w)), B = 2^k"
     n: 50
     k: 12
-    q: 0.98
-    W: 17
-    # the time limit of an evaluation (null: none)
+    T: 18
+    run_timeout_seconds: ${evaluate_function.run_timeout_seconds}
+    # the time limit of an evaluation job (null: none)
     evaluation_time_limit: ${oc.select:job_config.time,null}
 
 exp_name: "shinka_linear_codes"

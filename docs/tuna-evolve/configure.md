@@ -131,7 +131,9 @@ one.
 ### Safeguards for unattended runs
 
 For a run that uses paid APIs or runs unattended on a cluster, suggest the two
-safeguards. Both are off by default.
+safeguards. Both are off by default, and only `main.py` applies them:
+`shinka_launch` ignores them, with a warning, and doesn't check the run
+fingerprint either.
 
 - `evo_config.max_api_cost`: a cap on the estimated API cost of the run, in
   the unit of the pricing table (`shinka/llm/models/pricing.py`, USD). Once it

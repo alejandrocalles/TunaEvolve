@@ -156,3 +156,8 @@ compilers that reject `-mpopcnt` (e.g. on ARM), and keep the numba port where
 no C compiler is available, in place of numpy.
 The C source isn't in this repository: it comes with the toolkit's original
 version, from its author (see `examples/linear_codes_tk/README.md`).
+
+## Programs with no valid patches fail with a misleading message
+
+Programs that never produce a valid patch are recorded as `invalid`
+with "No such file or directory" instead.

@@ -56,5 +56,19 @@ evo_config:
   use_text_feedback: true
   init_program_path: "examples/linear_codes_tk/initial.py"
   job_type: "slurm_conda"
+  # What defines the scores of this task: a run is not resumed under a
+  # different one (see docs/tuna-evolve/configure.md).
+  run_fingerprint:
+    task: "linear_codes_tk"
+    objective: "median over the seeds of softlex: maximize -log_B(1 + sum_{w=1}^{T} A_w * B^(T - w)), B = 2^k"
+    n: ${evaluate_function.length}
+    k: ${evaluate_function.dimension}
+    T: ${evaluate_function.distance_cap}
+    budget_seconds: ${evaluate_function.budget_seconds}
+    eval_seeds: ${evaluate_function.eval_seeds}
+    seed: ${evaluate_function.seed}
+    threads: ${evaluate_function.threads}   # more threads search more within the budget
+    # the time limit of an evaluation job (null: none)
+    evaluation_time_limit: ${oc.select:job_config.time,null}
 
 exp_name: "shinka_linear_codes_tk"
