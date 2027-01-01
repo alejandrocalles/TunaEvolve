@@ -49,6 +49,7 @@ def main(cfg: DictConfig):
 
     # Imported after the check: it imports PyTorch, which fails on a broken CUDA setup
     from shinka.train import TunaEvolveLauncher
+    from shinka.train.launcher import check_launch
 
     print("Experiment configurations:")
     print(OmegaConf.to_yaml(cfg, resolve=True))
@@ -63,12 +64,20 @@ def main(cfg: DictConfig):
         evo_cfg.task_sys_msg = task_sys_msg
         print(f"Task system message built by task_msg_builder:\n{task_sys_msg}")
 
+    # Before the runner is built, which adds the database and the launch record to the
+    # run's folder (Hydra has already created it, with `.hydra/`)
+    try:
+        check_launch(evo_cfg, training_cfg)
+    except ValueError as error:
+        sys.exit(f"{error}. Exiting...")
+
     evo_runner = TunaEvolutionRunner(
         evo_config=evo_cfg,
         job_config=job_cfg,
         db_config=db_cfg,
         verbose=cfg.verbose,
         post_evaluation_hook=make_post_evaluation_hook(cfg),
+        run_config=OmegaConf.to_container(cfg, resolve=True),
     )
 
     launcher = TunaEvolveLauncher(

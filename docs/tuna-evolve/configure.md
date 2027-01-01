@@ -169,6 +169,27 @@ A run whose task fingerprint changed is refused unless
 `evo_config.allow_fingerprint_mismatch=true` (see
 [evolution-config.md](./configuration/evolution/evolution-config.md#run_fingerprint)).
 
+### What a run records
+
+Each launch, first or resumed, appends a line to `run_launches.jsonl` in the
+results directory and writes `launches/<NNN>/`: the resolved configuration,
+the version of the code (the commit, and the uncommitted changes), the
+packages installed, and the first generation the launch runs. The programs of
+the local model are stamped with the training period of the weights that
+wrote them. See "The output folder" in [overview.md](./overview.md).
+
+Don't change the repository while a run is going, not even with a
+`git checkout` or `git pull`: each evaluation job loads the code when it
+starts, so a running run would evaluate its next programs with the new code,
+and its launch record would describe the old one. Use a separate clone or git
+worktree to work on the code during a run.
+
+Suggest `evo_config.copy_source_code=true` if the user wants a copy of the
+code with each launch (about 6 MB: `shinka/`, `configs/`, `main.py`,
+`pyproject.toml`, `uv.lock` and the task's folders), e.g. because the
+repository may be deleted or rewritten before the results are analysed. It is
+off by default; without git, the code is always copied.
+
 ## Step 5: Training
 
 Ask only:

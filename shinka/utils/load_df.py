@@ -5,6 +5,10 @@ from pathlib import Path
 from typing import Optional
 from shinka.database.evaluation import evaluation_error, evaluation_status
 
+# `shinka.core.provenance.MODEL_CHECKPOINT_METADATA_KEY`, not imported: importing
+# `shinka.core` from here would be circular (and load the runner in evaluation jobs)
+MODEL_CHECKPOINT_METADATA_KEY = "model_checkpoint"
+
 
 def load_programs_to_df(db_path_str: str) -> Optional[pd.DataFrame]:
     """
@@ -103,6 +107,9 @@ def load_programs_to_df(db_path_str: str) -> Optional[pd.DataFrame]:
                 # why a program has no score (see shinka.database.evaluation)
                 "evaluation_status": evaluation_status(metadata_dict),
                 "evaluation_error": evaluation_error(metadata_dict),
+                # the training period of the weights that wrote the program,
+                # if the local model did (None for untrained weights and other models)
+                "period": (metadata_dict.get(MODEL_CHECKPOINT_METADATA_KEY) or {}).get("period"),
                 **public_metrics_dict,
                 **private_metrics_dict,
                 "text_feedback": p_dict.get("text_feedback", ""),

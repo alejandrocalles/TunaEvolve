@@ -33,6 +33,7 @@ def main(cfg: DictConfig):
         db_config=db_cfg,
         verbose=cfg.verbose,
         post_evaluation_hook=make_post_evaluation_hook(cfg),
+        run_config=OmegaConf.to_container(cfg, resolve=True),
     )
     evo_runner.run()
 

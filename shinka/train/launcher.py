@@ -45,17 +45,14 @@ class TunaEvolveLauncher:
         """Start this launcher."""
 
         training_enabled = self.training_config.evotune.training_enabled
-        if training_enabled:
-            if not self._checkpoints_dir_is_fresh():
-                return
-            self._clear_period_timings()
-
-        # check the models before evaluating the initial program, to fail early
+        # before evaluating the initial program, to fail early
         try:
-            model_id = self._served_model_id()
+            model_id = check_launch(self.evolution_runner.evo_config, self.training_config)
         except ValueError as error:
             logger.error(f"{error}. Exiting...")
             return
+        if training_enabled:
+            self._clear_period_timings()
 
         await self.evolution_runner.start()
         num_generations = self.evolution_runner.evo_config.num_generations
@@ -76,6 +73,7 @@ class TunaEvolveLauncher:
                 served_model_name=model_id,
                 config=self.vllm_config,
             )
+            self.evolution_runner.set_model_checkpoint(period=None, path=model_id)
             with self._serving(vllm_server):
                 await self.evolution_runner.run(num_steps=num_generations)
 
@@ -97,6 +95,9 @@ class TunaEvolveLauncher:
                 served_model_name=model_id,
                 config=self.vllm_config,
                 log_subdir=self._period_name(period_index),
+            )
+            self.evolution_runner.set_model_checkpoint(
+                period=period_index, path=self._save_dir(period_index=period_index)
             )
             with self._serving(vllm_server):
                 timings["vllm_startup_s"] = time.perf_counter() - start
@@ -190,7 +191,7 @@ class TunaEvolveLauncher:
         so that the file only holds the periods of this run.
 
         A run that recorded durations also created checkpoint folders, which
-        `_checkpoints_dir_is_fresh` refuses: a file left here comes from a
+        `check_no_previous_training` refuses: a file left here comes from a
         run whose checkpoint folders were removed.
         """
         path = self._timings_path
@@ -255,33 +256,6 @@ class TunaEvolveLauncher:
         # the Hugging Face cache holds symlinks to its blobs: copy the files they point to
         shutil.copytree(source, destination, symlinks=False, ignore=shutil.ignore_patterns(".cache"))
 
-    def _checkpoints_dir_is_fresh(self) -> bool:
-        """Checks that no checkpoints from a previous run would be overwritten.
-
-        Resuming training from existing checkpoints is not supported: training
-        always starts again from period 0, which would overwrite them.
-        """
-        existing = sorted(self.base_output_dir.glob("checkpoints_for_period_*"))
-        if existing:
-            logger.error(
-                f"Found {len(existing)} existing checkpoint folder(s) in {self.base_output_dir} "
-                f"(e.g. {existing[0]}). Resuming training is not supported and would overwrite "
-                f"them: move or delete them, or set a different base_output_dir. Exiting..."
-            )
-            return False
-        if self.log_dir is not None:
-            existing_logs = sorted(
-                path.parent for path in self.log_dir.glob(f"period_*/{PREFERENCE_PAIRS_FILE}")
-            )
-            if existing_logs:
-                logger.error(
-                    f"Found the logs of {len(existing_logs)} training period(s) in {self.log_dir} "
-                    f"(e.g. {existing_logs[0]}), which this run would overwrite: move or delete them, "
-                    f"or set a different log_dir. Exiting..."
-                )
-                return False
-        return True
-
     @property
     def _timings_path(self) -> pathlib.Path:
         return (self.log_dir or self.base_output_dir) / PERIOD_TIMINGS_FILE
@@ -321,40 +295,92 @@ class TunaEvolveLauncher:
         return (self.evolution_runner.evo_config.num_generations - 1) // self.training_config.evotune.num_generations_per_period
     
     def _served_model_id(self) -> Optional[str]:
-        """The model the vLLM server serves to the evolution runner: the trained
-        model if training is enabled, otherwise the local model used by the
-        runner, if any.
+        """See `served_model_id`."""
+        return served_model_id(self.evolution_runner.evo_config, self.training_config)
 
-        Raises:
-            ValueError:
-                If the models of the evolution configuration don't fit: one
-                vLLM server serves a single model.
-        """
-        evo_config = self.evolution_runner.evo_config
-        llm_model_ids = local_vllm_model_ids(evo_config.llm_models)
-        model_ids = local_vllm_model_ids([
-            *evo_config.llm_models,
-            *(evo_config.meta_llm_models or []),
-            *(evo_config.novelty_llm_models or []),
-        ])
 
-        if not self.training_config.evotune.training_enabled:
-            if len(model_ids) > 1:
-                raise ValueError(
-                    f"The evolution configuration uses several local models ({', '.join(sorted(model_ids))}), "
-                    f"but a single vLLM server is started, which serves one model"
-                )
-            return next(iter(model_ids), None)
+def check_launch(evo_config: Any, training_config: DPOTrainingConfig) -> Optional[str]:
+    """Checks that a run can be launched with these configurations, before the
+    evolution runner is built: `main.py` calls it first, so that a refused
+    launch leaves no trace in the run's folder (such as a launch record), and
+    `TunaEvolveLauncher.launch` calls it again.
 
-        model_id = self.training_config.model_id
-        if model_id not in llm_model_ids:
+    Returns:
+        The model the vLLM server will serve (see `served_model_id`).
+
+    Raises:
+        ValueError: if the models don't fit a single vLLM server, or if the
+            training would overwrite the checkpoints or logs of a previous run.
+    """
+    model_id = served_model_id(evo_config, training_config)
+    if training_config.evotune.training_enabled:
+        check_no_previous_training(training_config)
+    return model_id
+
+
+def check_no_previous_training(training_config: DPOTrainingConfig) -> None:
+    """Checks that no checkpoints or training logs of a previous run would be
+    overwritten.
+
+    Resuming training from existing checkpoints is not supported: training
+    always starts again from period 0, which would overwrite them.
+
+    Raises:
+        ValueError: if there are any.
+    """
+    base_output_dir = pathlib.Path(training_config.base_output_dir)
+    existing = sorted(base_output_dir.glob("checkpoints_for_period_*"))
+    if existing:
+        raise ValueError(
+            f"Found {len(existing)} existing checkpoint folder(s) in {base_output_dir} "
+            f"(e.g. {existing[0]}). Resuming training is not supported and would overwrite "
+            f"them: move or delete them, or set a different base_output_dir"
+        )
+    if training_config.log_dir:
+        log_dir = pathlib.Path(training_config.log_dir)
+        existing_logs = sorted(path.parent for path in log_dir.glob(f"period_*/{PREFERENCE_PAIRS_FILE}"))
+        if existing_logs:
             raise ValueError(
-                f"The trained model id was {model_id}, but it was not found "
-                f"in the list of model names (as local-{model_id})"
+                f"Found the logs of {len(existing_logs)} training period(s) in {log_dir} "
+                f"(e.g. {existing_logs[0]}), which this run would overwrite: move or delete them, "
+                f"or set a different log_dir"
             )
-        if other_ids := model_ids - {model_id}:
+
+
+def served_model_id(evo_config: Any, training_config: DPOTrainingConfig) -> Optional[str]:
+    """The model the vLLM server serves to the evolution runner: the trained
+    model if training is enabled, otherwise the local model used by the
+    runner, if any.
+
+    Raises:
+        ValueError:
+            If the models of the evolution configuration don't fit: one
+            vLLM server serves a single model.
+    """
+    llm_model_ids = local_vllm_model_ids(evo_config.llm_models)
+    model_ids = local_vllm_model_ids([
+        *evo_config.llm_models,
+        *(evo_config.meta_llm_models or []),
+        *(evo_config.novelty_llm_models or []),
+    ])
+
+    if not training_config.evotune.training_enabled:
+        if len(model_ids) > 1:
             raise ValueError(
-                f"The evolution configuration uses local models other than the trained model {model_id} "
-                f"({', '.join(sorted(other_ids))}), but the vLLM server only serves the trained model"
+                f"The evolution configuration uses several local models ({', '.join(sorted(model_ids))}), "
+                f"but a single vLLM server is started, which serves one model"
             )
-        return model_id
+        return next(iter(model_ids), None)
+
+    model_id = training_config.model_id
+    if model_id not in llm_model_ids:
+        raise ValueError(
+            f"The trained model id was {model_id}, but it was not found "
+            f"in the list of model names (as local-{model_id})"
+        )
+    if other_ids := model_ids - {model_id}:
+        raise ValueError(
+            f"The evolution configuration uses local models other than the trained model {model_id} "
+            f"({', '.join(sorted(other_ids))}), but the vLLM server only serves the trained model"
+        )
+    return model_id

@@ -73,6 +73,56 @@ thinking off, through `vllm_config.extra_args`. See
 in the vLLM reference, which also explains why turning thinking off is
 recommended for a trained model.
 
+## The output folder
+
+Each run writes to its `output_dir`, `results/<exp_name>/<run_name><variant_suffix>/`:
+
+```
+<output_dir>/
+├── run_launches.jsonl      # one line per launch, first or resumed: when, where, the code
+│                           # version, the packages, the first generation it ran...
+├── launches/
+│   └── 000/                # the records of launch 0, never rewritten
+│       ├── config.yaml     #   the resolved configuration (API keys redacted)
+│       ├── code.patch      #   the uncommitted changes to tracked files, if any
+│       ├── untracked/      #   the untracked files git doesn't ignore, if any
+│       ├── task/           #   the task's files outside the repository, if any
+│       └── code/           #   a copy of the code, with evo_config.copy_source_code
+├── .hydra/                 # Hydra's copy of the configuration, unresolved, of the last launch only
+├── experiment_config.yaml  # the evolution, job and database configurations
+├── evolution_db.sqlite     # the programs and their metadata
+├── evolution_run.log
+├── gen_<g>_branch_<b>/     # a program, its evaluation and its results
+├── best/                   # a copy of the folder of the best program
+├── meta_memory.json
+├── records/                # the linear codes tasks: checked codes that reach the best
+│   └── disagreements/      #   known distance, and those the check disagrees with
+├── vllm_logs/
+├── training_logs/          # see "Training logs" above
+├── dpo_checkpoints/        # the checkpoints of the training periods
+└── budget_stop.json        # or breaker_stop.json, if a safeguard stopped the run
+```
+
+Each launch is recorded in `run_launches.jsonl` and `launches/<NNN>/` (see
+`shinka/core/provenance.py`). Its `code_version` is equal for two launches
+only if their code was the same:
+
+- `git:<commit>` for a clean checkout, plus `+dirty:<hash>` if there are
+  uncommitted changes. The hash covers `code.patch` and the untracked files,
+  so the exact code can be rebuilt from the commit: `git checkout <commit>`,
+  `git apply code.patch`, then copy `untracked/` back.
+- `source:<hash>` without git (no repository, or no `git` command), a hash of
+  the copy of the code in `code/`, which is then always made.
+- `+task:<hash>` if some of the task's files (the initial program, the
+  evaluation program, the modules of `evaluate_function` and of the task
+  hooks) are outside the repository: they are copied to `task/`.
+
+A launch runs the generations from its `first_generation` on, so every
+program can be attributed to the launch that produced it. The programs written
+by the local model have `metadata["model_checkpoint"]`: the training period of
+the weights that served them (`null` without training) and their path. It is
+the `period` column of `shinka.utils.load_programs_to_df`.
+
 ## Guidelines for writing tasks
 
 To minimize failed patch attempts, try to keep the model within what the evaluation

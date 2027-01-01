@@ -58,6 +58,8 @@ from shinka.core.run_safety import (
 )
 from shinka.logo import print_gradient_logo
 from shinka.core.task_hooks import PostEvaluationHook, run_post_evaluation_hook
+from shinka.core.provenance import MODEL_CHECKPOINT_METADATA_KEY, record_launch
+from shinka.llm.client import is_local_vllm_model
 
 FOLDER_PREFIX = "gen"
 
@@ -131,6 +133,9 @@ class EvolutionConfig:
     run_fingerprint: Optional[Dict[str, Any]] = None
     # ...unless this is set.
     allow_fingerprint_mismatch: bool = False
+    # Copy the code into `launches/<NNN>/code/` of the results directory at
+    # each launch (`shinka.core.provenance`). Without git, it is always copied.
+    copy_source_code: bool = False
 
     def __post_init__(self) -> None:
         if self.max_api_cost is not None and not self.max_api_cost > 0:
@@ -281,6 +286,12 @@ class PatchJob:
 
         # Initialize metadata
         self.meta_patch_data: Dict[Any, Any] = {}
+        # The weights that write the program, if the local model does. The
+        # model of a job is chosen once, here, and the served checkpoint only
+        # changes between two calls to `run`, once every job has finished.
+        checkpoint = getattr(runner, "model_checkpoint", None)
+        if checkpoint is not None and is_local_vllm_model(self.llm_kwargs.get("model_name", "")):
+            self.meta_patch_data[MODEL_CHECKPOINT_METADATA_KEY] = dict(checkpoint)
         meta_recs, meta_summary, meta_scratch = meta_recommendations
         # Add meta-recommendations/summary/scratchpad to meta_patch_data
         if meta_recs is not None:
@@ -645,17 +656,21 @@ class EvolutionRunner:
         db_config: DatabaseConfig,
         verbose: bool = True,
         post_evaluation_hook: Optional[PostEvaluationHook] = None,
+        run_config: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
             post_evaluation_hook: Called after each evaluated program is added
                 to the database (see `shinka.core.task_hooks`).
+            run_config: The resolved configuration of the launch, as plain
+                data, recorded with the launch (see `shinka.core.provenance`).
         """
         self.evo_config = evo_config
         self.job_config = job_config
         self.db_config = db_config
         self.verbose = verbose
         self.post_evaluation_hook = post_evaluation_hook
+        self.run_config = run_config
 
         print_gradient_logo((255, 0, 0), (255, 255, 255))
         if evo_config.results_dir is None:
@@ -845,6 +860,17 @@ class EvolutionRunner:
             self._restore_meta_memory()
         else:
             self.completed_generations = 0
+
+        record_launch(
+            self.results_dir,
+            resumed=resuming_run,
+            first_generation=self.completed_generations,
+            run_config=run_config,
+            run_fingerprint=evo_config.run_fingerprint,
+            init_program_path=evo_config.init_program_path,
+            eval_program_path=getattr(job_config, "eval_program_path", None),
+            copy_source_code=evo_config.copy_source_code,
+        )
 
         # Save experiment configuration to a YAML file
         self._save_experiment_config(evo_config, job_config, db_config)
@@ -1875,17 +1901,23 @@ class TunaEvolutionRunner:
         db_config: DatabaseConfig,
         verbose: bool = True,
         post_evaluation_hook: Optional[PostEvaluationHook] = None,
+        run_config: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
             post_evaluation_hook: Called after each evaluated program is added
                 to the database (see `shinka.core.task_hooks`).
+            run_config: The resolved configuration of the launch, as plain
+                data, recorded with the launch (see `shinka.core.provenance`).
         """
         self.evo_config = evo_config
         self.job_config = job_config
         self.db_config = db_config
         self.verbose = verbose
         self.post_evaluation_hook = post_evaluation_hook
+        self.run_config = run_config
+        # The weights the local model is served from (see `set_model_checkpoint`)
+        self.model_checkpoint: Optional[Dict[str, Any]] = None
 
         print_gradient_logo((255, 0, 0), (255, 255, 255))
         if evo_config.results_dir is None:
@@ -2064,8 +2096,30 @@ class TunaEvolutionRunner:
             # Restore meta memory state when resuming
             self._restore_meta_memory()
 
+        record_launch(
+            self.results_dir,
+            resumed=resuming_run,
+            first_generation=self.completed_generations,
+            run_config=run_config,
+            run_fingerprint=evo_config.run_fingerprint,
+            init_program_path=evo_config.init_program_path,
+            eval_program_path=getattr(job_config, "eval_program_path", None),
+            copy_source_code=evo_config.copy_source_code,
+        )
+
         # Save experiment configuration to a YAML file
         self._save_experiment_config(evo_config, job_config, db_config)
+
+    def set_model_checkpoint(self, period: Optional[int], path: str) -> None:
+        """The local model is served from `path` from now on: the weights of
+        training period `period`, or `None` for weights that aren't trained.
+
+        The programs of the local model whose patch job is created afterwards
+        are stamped with it (`metadata["model_checkpoint"]`). The launcher
+        calls it between two calls to `run`, when no patch job is running.
+        """
+        self.model_checkpoint = {"period": period, "path": str(path)}
+        logger.info(f"The local model is served from {path} (training period {period})")
 
     def _resume_or_start(self, resuming_run: bool) -> bool:
         """Sets up the state of the run from its database: the generation
