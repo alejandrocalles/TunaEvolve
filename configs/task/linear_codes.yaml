@@ -2,6 +2,16 @@ evaluate_function:
   _target_: examples.linear_codes.evaluate.main
   program_path: ???
   results_dir: ???
+  run_timeout_seconds: 300   # the program is stopped after this time
+
+post_evaluation_hook:
+  _target_: examples.linear_codes.records.save_record
+  records_dir: ${output_dir}/records
+  best_known_distance: 18
+
+# Also bounds evaluations run locally: the job is stopped at this time limit.
+job_config:
+  time: ${distributed_job_config.time}
 
 distributed_job_config:
   _target_: shinka.launch.SlurmCondaJobConfig
@@ -24,52 +34,54 @@ evo_config:
 
     The program searches for a good binary linear code of length n and dimension k, represented by a
     full-rank generator matrix G over GF(2) of shape (k, n). Writing A_w for the number of codewords
-    of Hamming weight w, the code is scored by
+    of Hamming weight w and B = 2^k, the code is scored by
 
-        score = - sum_{w=1}^{W} A_w * q^(w+1),        0 < q < 1,  W < n
+        score = - log_B(1 + sum_{w=1}^{T} A_w * B^(T - w))
 
-    and this score is **maximized** (it is always negative, so better means closer to zero). The
-    penalty on a codeword decays geometrically with its weight, so the score is dominated by the
-    lowest non-zero weights actually present in the code: you win by pushing the minimum distance
-    up and, at a given minimum distance, by keeping the multiplicities of the lowest weights small.
-    Minimum distance alone is not the objective, only a strong proxy for it.
+    and this score is **maximized**. It orders codes lexicographically: first by the minimum distance
+    d (the smallest w >= 1 with A_w > 0), then by fewer codewords of weight d, then by fewer codewords
+    of weight d + 1, and so on. Equivalently, score = d - T - log_B(A_d + A_(d+1)/B + ...): one more
+    unit of minimum distance always beats any reduction of A_d. The score is never positive, and it
+    is 0 exactly when d > T.
 
-    The concrete values of n, k, q and W are set in the fixed part of the program. Read them there
-    and optimize for exactly those values: constructions, parameters and constants specialized to
-    this particular (n, k) are welcome, and so is anything the coding-theory literature says about
-    good codes at these parameters.
+    The evaluator computes the weight distribution of the returned matrix itself. The concrete values
+    of n (`LENGTH`), k (`DIMENSION`) and T (`DISTANCE_CAP`) are constants at the top of the program.
+    Optimize for exactly those values: constructions, parameters and constants specialized to this
+    particular (n, k) are welcome, and so is anything the coding-theory literature says about good
+    codes at these parameters.
 
     ## What you may change
 
     You may only edit the code between the EVOLVE-BLOCK markers. It contains mutation operators on
-    generator matrices and the list `update_matrix_list` of the operators the search applies. The
+    generator matrices and the list `mutation_operators` of the operators the search applies. The
     fixed driver `run_codes` is a hill-climber: it seeds the search with a self-orthogonal matrix
-    and a cyclic code, repeatedly refines those two with `update_matrix_ortho` and
-    `update_matrix_cyclic`, applies every operator in `update_matrix_list` to the current best
-    code, scores all candidates, and keeps the best. You cannot change that loop, only the
-    operators it calls and which operators are in the list.
+    and a cyclic code, repeatedly refines those two with `mutate_self_orthogonal` and
+    `next_cyclic_code`, applies every operator in `mutation_operators` to the current best code,
+    scores all candidates with `score`, and keeps the best. You cannot change that loop, only the
+    operators it calls and which operators are in the list. The fixed functions `weight_distribution`
+    and `score` may be called from your operators.
 
     Hard requirements — a run that violates them scores nothing:
 
     1. Every operator takes a single (k, n) numpy array with entries in {0, 1} and returns an array
-       of the same shape with entries in {0, 1}.
+       of the same shape with integer entries in {0, 1}.
     2. The returned matrix must have rank k over GF(2). Degenerate output invalidates the entire
        evaluation, so an operator that cannot find a valid full-rank result must fall back to
        returning its input unchanged.
-    3. `update_matrix_list` must still be defined at the end of the block and must contain at
-       least one operator.
-    4. `numpy` and `galois` are available; `galois.GF(2)` gives the field for rank and row-space
-       computations. No other third-party imports.
-    5. Stay fast. Scoring enumerates all 2^k codewords for every candidate, and the driver scores
-       many candidates per generation, so the whole program has only minutes of wall clock. GF(2)
-       rank checks are the usual bottleneck in the operators — batch or avoid them rather than
-       calling one per flipped bit.
+    3. `mutation_operators` must still be defined at the end of the block and must contain at least
+       one operator.
+    4. `numpy` and `galois` are available, and `GF2 = galois.GF(2)` is defined at the top of the
+       program for rank and row-space computations. No other third-party imports.
+    5. Stay fast. A program that runs longer than ${evaluate_function.run_timeout_seconds} seconds is
+       stopped. Scoring enumerates all 2^k codewords for every candidate, and the driver scores many
+       candidates per generation. GF(2) rank checks are the usual bottleneck in the operators — batch
+       or avoid them rather than calling one per flipped bit.
 
     ## Directions worth exploring
 
     1. Structured codes beat unstructured search here. The existing operators exploit two kinds of
        structure — self-orthogonality and cyclicity (via factors of x^n - 1) — and symmetrizing a
-       matrix under a prime-order column permutation. Other algebraic structures (quasi-cyclic and
+       matrix under a column permutation made of 3-cycles. Other algebraic structures (quasi-cyclic and
        double-circulant constructions, other permutation group actions, shortening or puncturing a
        longer good code, concatenation, adding a parity check) are largely unexplored.
     2. Mutation that is aware of the objective, rather than uniformly random bit flips: identify
@@ -85,5 +97,18 @@ evo_config:
   language: "python"
   init_program_path: "examples/linear_codes/initial.py"
   job_type: "slurm_conda"
+  # What defines the scores of this task: a run is not resumed under a
+  # different one (see docs/tuna-evolve/configure.md). Keep it in step with
+  # the constants LENGTH, DIMENSION and DISTANCE_CAP of
+  # examples/linear_codes/initial.py and evaluate.py.
+  run_fingerprint:
+    task: "linear_codes"
+    objective: "softlex: maximize -log_B(1 + sum_{w=1}^{T} A_w * B^(T - w)), B = 2^k"
+    n: 50
+    k: 12
+    T: 18
+    run_timeout_seconds: ${evaluate_function.run_timeout_seconds}
+    # the time limit of an evaluation job (null: none)
+    evaluation_time_limit: ${oc.select:job_config.time,null}
 
 exp_name: "shinka_linear_codes"

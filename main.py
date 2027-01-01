@@ -9,6 +9,7 @@ from shinka.core import TunaEvolutionRunner
 import asyncio
 from shinka.utils.cuda_env import diagnose
 from shinka.llm.client import local_vllm_model_ids
+from shinka.core.task_hooks import build_task_sys_msg, make_post_evaluation_hook, validate_launch
 
 
 def uses_gpu(cfg: DictConfig) -> bool:
@@ -34,6 +35,9 @@ def main(cfg: DictConfig):
     if env_path.exists():
         load_dotenv(dotenv_path=env_path)
 
+    validate_launch(cfg)
+    task_sys_msg = build_task_sys_msg(cfg)
+
     if not uses_gpu(cfg):
         print("Training is disabled and no local model is used: skipping the CUDA environment check.")
     elif os.environ.get("TUNA_SKIP_CUDA_CHECK") != "1":
@@ -54,12 +58,17 @@ def main(cfg: DictConfig):
     evo_cfg = hydra.utils.instantiate(cfg.evo_config)
     training_cfg = hydra.utils.instantiate(cfg.training_config)
     vllm_cfg = hydra.utils.instantiate(cfg.vllm_config)
+    if task_sys_msg is not None:
+        # set after resolving the configuration, which would read `${...}` in the message as an interpolation
+        evo_cfg.task_sys_msg = task_sys_msg
+        print(f"Task system message built by task_msg_builder:\n{task_sys_msg}")
 
     evo_runner = TunaEvolutionRunner(
         evo_config=evo_cfg,
         job_config=job_cfg,
         db_config=db_cfg,
         verbose=cfg.verbose,
+        post_evaluation_hook=make_post_evaluation_hook(cfg),
     )
 
     launcher = TunaEvolveLauncher(

@@ -260,6 +260,29 @@ Variables in `env` take precedence over the environment TunaEvolve runs in
 configuration yet is added with `+`:
 `uv run main.py +vllm_config.extra_args.max-num-batched-tokens=8192 +vllm_config.env.VLLM_LOGGING_LEVEL=DEBUG`.
 
+#### Models that think
+
+Some models (e.g. Qwen3) reason in a `<think>` block before replying. Without
+a reasoning parser, that block is part of the reply, where it can break the
+parsing of patches: a warning is logged when a reply contains `<think>`.
+
+```yaml
+vllm_config:
+  extra_args:
+    reasoning-parser: qwen3                                # returns the reasoning apart from the reply
+    default-chat-template-kwargs: {enable_thinking: false} # or: turns thinking off by default
+```
+
+With a reasoning parser, the reasoning is stored with the program, in
+`metadata["llm_result"]["thought"]`, and isn't part of the reply.
+`enable_thinking` only works with chat templates that read it.
+
+**Recommendation (untested):** turn thinking off for a model that is trained.
+DPO trains on the stored replies. With a reasoning parser they lack the
+reasoning the model generated before them; without one, the reasoning makes
+them longer, so they are more often cut off by `max_model_len` or truncated
+to the training's `max_length`. Neither effect has been measured.
+
 - For tensor parallelism, if running a single model, it is recommended that the size matches the number of GPUs in the node.
 If you have 4 GPUs available, set `tensor_parallel_size: 4`.
 - For pipeline parallelism, if running a single model, it is recommended that the size matches the number of nodes.
@@ -317,3 +340,29 @@ available and that no other imports are allowed.
 See the `spread_points` toy task in
 [tests/component/fixtures/tasks/](../../tests/component/fixtures/tasks/) for an example.
 
+
+### Task hooks
+
+A task config may define three optional hooks, which both `main.py` and
+`shinka_launch` call. Each is a Python function named by `_target_`, like
+`evaluate_function`, and its other keys are passed as keyword arguments.
+
+| Key | Called | Contract |
+|---|---|---|
+| `launch_validation_hook` | once, at launch, first | raises an exception to refuse the launch |
+| `task_msg_builder` | once, at launch, after the validation | returns the system message; set `evo_config.task_sys_msg: null` |
+| `post_evaluation_hook` | after each evaluated program is stored | receives `program` (a copy) and `results_dir`; can't change the run: its exceptions are only logged. It blocks the runner, so keep it quick |
+
+```yaml
+launch_validation_hook:
+  _target_: examples.linear_codes_tk.task.validate_launch
+  budget_seconds: ${evaluate_function.budget_seconds}
+  eval_seeds: ${evaluate_function.eval_seeds}
+  job_time: ${oc.select:job_config.time,null}
+post_evaluation_hook:
+  _target_: examples.linear_codes.records.save_record
+  records_dir: ${output_dir}/records
+  best_known_distance: 18
+```
+
+See [configs/task/linear\_codes\_tk.yaml](../../configs/task/linear_codes_tk.yaml), which uses all three.

@@ -1,0 +1,74 @@
+# Binary linear codes searched with the toolkit in examples/linear_codes_tk (see its README.md).
+# The LLM evolves search(n, k, budget, rng, tk). One evaluation runs `eval_seeds` seeds one after
+# another, each with `budget_seconds` of wall clock, and scores the median of their softlex scores.
+evaluate_function:
+  _target_: examples.linear_codes_tk.evaluate.main
+  program_path: ???
+  results_dir: ???
+  length: 50
+  dimension: 12
+  distance_cap: 18           # T of the softlex objective: every code with d > T scores 0, the best score
+  best_known_distance: 18    # shown to the model; codes that reach it are saved by the post-evaluation hook
+  budget_seconds: 60
+  eval_seeds: 3
+  seed: 0
+  threads: ${distributed_job_config.cpus}   # threads of the toolkit's weight enumerator
+
+launch_validation_hook:
+  _target_: examples.linear_codes_tk.task.validate_launch
+  budget_seconds: ${evaluate_function.budget_seconds}
+  eval_seeds: ${evaluate_function.eval_seeds}
+  job_time: ${oc.select:job_config.time,null}
+
+task_msg_builder:
+  _target_: examples.linear_codes_tk.task.build_task_msg
+  length: ${evaluate_function.length}
+  dimension: ${evaluate_function.dimension}
+  budget_seconds: ${evaluate_function.budget_seconds}
+  eval_seeds: ${evaluate_function.eval_seeds}
+  best_known_distance: ${evaluate_function.best_known_distance}
+
+post_evaluation_hook:
+  _target_: examples.linear_codes.records.save_record
+  records_dir: ${output_dir}/records
+  best_known_distance: ${evaluate_function.best_known_distance}
+
+# Also bounds evaluations run locally: the job is stopped at this time limit.
+job_config:
+  time: ${distributed_job_config.time}
+
+distributed_job_config:
+  _target_: shinka.launch.SlurmCondaJobConfig
+  modules:
+  - "cuda/12.4"
+  - "cudnn/8.9.7"
+  - "hpcx/2.20"
+  eval_program_path: "shinka/eval_hydra.py"
+  conda_env: "shinka"
+  time: "00:10:00"
+  cpus: 8
+  gpus: 0
+  mem: "8G"
+
+evo_config:
+  task_sys_msg: null   # built by task_msg_builder
+  language: "python"
+  use_text_feedback: true
+  init_program_path: "examples/linear_codes_tk/initial.py"
+  job_type: "slurm_conda"
+  # What defines the scores of this task: a run is not resumed under a
+  # different one (see docs/tuna-evolve/configure.md).
+  run_fingerprint:
+    task: "linear_codes_tk"
+    objective: "median over the seeds of softlex: maximize -log_B(1 + sum_{w=1}^{T} A_w * B^(T - w)), B = 2^k"
+    n: ${evaluate_function.length}
+    k: ${evaluate_function.dimension}
+    T: ${evaluate_function.distance_cap}
+    budget_seconds: ${evaluate_function.budget_seconds}
+    eval_seeds: ${evaluate_function.eval_seeds}
+    seed: ${evaluate_function.seed}
+    threads: ${evaluate_function.threads}   # more threads search more within the budget
+    # the time limit of an evaluation job (null: none)
+    evaluation_time_limit: ${oc.select:job_config.time,null}
+
+exp_name: "shinka_linear_codes_tk"

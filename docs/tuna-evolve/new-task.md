@@ -131,8 +131,11 @@ Things to know:
 
 - During a run, the evaluator runs with `examples/<name>/` as the working
   directory, so data files next to it can be opened with relative paths.
-- There is no time limit on local evaluations. If evolved programs could hang
-  (loops, search), enforce one inside `evaluate.py`.
+- There is no time limit on local evaluations unless `job_config.time` is
+  set. If evolved programs could hang (loops, search), pass
+  `run_timeout_seconds` to `run_shinka_eval`: each run is then made in a
+  process of its own, stopped after that time, and the program can't change
+  the evaluator's code.
 
 ## Step 4: Write `configs/task/<name>.yaml`
 
@@ -150,9 +153,25 @@ evo_config:
     <the task description, see below>
   language: "python"
   init_program_path: "examples/<name>/initial.py"
+  run_fingerprint:
+    task: "<name>"
+    objective: "<what is maximized>"
+    # the constants the score depends on, e.g. n: 50
+    evaluation_time_limit: ${oc.select:job_config.time,null}
 
 exp_name: "tuna_<name>"
 ```
+
+`run_fingerprint` lists whatever defines the task's scores: the objective,
+its constants and the evaluation budget. It is stamped into the run's
+database, and a run is not resumed under a different one, since its scores
+would not be comparable (see [configure.md](./configure.md)). Constants that
+are arguments of `evaluate_function` can be interpolated, e.g.
+`n: ${evaluate_function.length}`, as in
+[configs/task/linear\_codes\_tk.yaml](../../configs/task/linear_codes_tk.yaml).
+Constants written in `initial.py` or `evaluate.py` must be kept in step by
+hand. Include the time limits too (`run_timeout_seconds`, a budget per run),
+since a program stopped sooner scores differently.
 
 Write `task_sys_msg` with the user. It should say:
 
@@ -189,6 +208,10 @@ Run these yourself and fix any problem before going back to configure.md:
 4. **The config resolves:**
    `uv run main.py task@_global_=<name> --cfg job` prints the configuration
    without running anything.
+
+If the task needs to check something at launch, build its system message from
+code, or act on each evaluated program, see the optional
+[task hooks](./overview.md#task-hooks).
 
 Then return to step 3 of [configure.md](./configure.md), and use
 `override /task@_global_: <name>` in the variant file.

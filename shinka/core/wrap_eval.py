@@ -6,6 +6,8 @@ import numpy as np
 import pickle
 from typing import Callable, Any, Dict, List, Tuple, Optional
 
+from shinka.isolated_run import run_isolated
+
 DEFAULT_METRICS_ON_ERROR = {
     # a failed evaluation has no score: any made-up value (such as 0.0) could
     # look like a good program, depending on the range of the objective
@@ -62,6 +64,8 @@ def run_shinka_eval(
     aggregate_metrics_fn: Optional[Callable[[List[Any]], Dict[str, Any]]] = None,
     validate_fn: Optional[Callable[[Any], Tuple[bool, Optional[str]]]] = None,
     default_metrics_on_error: Optional[Dict[str, Any]] = None,
+    run_timeout_seconds: Optional[float] = None,
+    run_wrapper: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], bool, Optional[str]]:
     """
     Runs an experiment multiple times, collects results, optionally validates,
@@ -81,6 +85,15 @@ def run_shinka_eval(
                        each run. Affects overall correctness.
         default_metrics_on_error: Metrics for eval failure. Uses predefined
                                   default if None.
+        run_timeout_seconds: If set, each run is made in a fresh process (see
+            `shinka.isolated_run`), stopped after this many seconds. The
+            program is then never loaded in this process, so it can't change
+            the validation or the metrics, and its results may only contain
+            numpy arrays and built-in values.
+        run_wrapper: Only with `run_timeout_seconds`: a function called in
+            the run's process instead of the experiment function, as
+            "module:function", with the experiment function as its first
+            argument and the run's kwargs.
 
     Returns:
         A tuple: (metrics, overall_correct_flag, first_error_message)
@@ -101,14 +114,23 @@ def run_shinka_eval(
     all_run_results: List[Any] = []
     execution_times: List[float] = []
 
+    if run_wrapper is not None and run_timeout_seconds is None:
+        raise ValueError("run_wrapper needs run_timeout_seconds: it is called in the run's process")
+
     try:
-        module = load_program(program_path)
-        if not hasattr(module, experiment_fn_name):
-            raise AttributeError(
-                f"Experiment function '{experiment_fn_name}' not found in "
-                f"{program_path}"
-            )
-        experiment_fn = getattr(module, experiment_fn_name)
+        if run_timeout_seconds is None:
+            module = load_program(program_path)
+            if not hasattr(module, experiment_fn_name):
+                raise AttributeError(
+                    f"Experiment function '{experiment_fn_name}' not found in "
+                    f"{program_path}"
+                )
+            experiment_fn = getattr(module, experiment_fn_name)
+        else:
+            def experiment_fn(**kwargs: Any) -> Any:
+                return run_isolated(
+                    program_path, experiment_fn_name, kwargs, run_timeout_seconds, run_wrapper
+                )
 
         for i in range(num_runs):
             kwargs: Dict[str, Any] = {}

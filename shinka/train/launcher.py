@@ -108,6 +108,14 @@ class TunaEvolveLauncher:
                 self._record_timings(timings)
                 break
 
+            if self.evolution_runner.stop_reason is not None:
+                logger.warning(
+                    f"Stopping after {self.evolution_runner.completed_generations}/{num_generations} "
+                    f"generations: the evolution run stopped ({self.evolution_runner.stop_reason})"
+                )
+                self._record_timings(timings)
+                break
+
             # ==================================================================
             #       Training
             # ==================================================================

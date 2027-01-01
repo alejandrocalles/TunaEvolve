@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+from shinka.core.run_safety import CostLedger
 from shinka.core.runner import PatchJob
 from shinka.edit import apply_diff_patch, apply_full_patch
 from shinka.llm.models.result import QueryResult
@@ -195,6 +196,7 @@ def make_patch_job(tmp_path, replies, parent_code):
         results_dir=str(tmp_path),
         lang_ext="py",
         verbose=False,
+        cost_ledger=CostLedger(),
     )
     job = PatchJob(
         runner=runner,
