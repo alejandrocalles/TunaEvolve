@@ -15,7 +15,7 @@ from .inspirations import CombinedContextSelector
 from .islands import CombinedIslandManager
 from .display import DatabaseDisplay
 from .evaluation import as_score, format_score
-from shinka.llm.embedding import EmbeddingClient
+from shinka.llm.embedding import cluster_embeddings, reduce_dimensions
 
 logger = logging.getLogger(__name__)
 
@@ -82,9 +82,6 @@ class DatabaseConfig:
 
     # Beam search parent selection parameters
     num_beams: int = 5
-
-    # Embedding model name
-    embedding_model: str = "text-embedding-3-small"
 
     # Snapshots of the database, which `tuna_status` and `tuna_export` read
     # (see `shinka.database.snapshots`): minutes between two snapshots (None:
@@ -291,19 +288,15 @@ class ProgramDatabase:
     def __init__(
         self,
         config: DatabaseConfig,
-        embedding_model: str = "text-embedding-3-small",
         read_only: bool = False,
     ):
+        # The database embeds nothing: the runner stores each program's
+        # embedding, and the database only reduces and clusters them for the
+        # web UI, which needs no embedding model or API key.
         self.config = config
         self.conn: Optional[sqlite3.Connection] = None
         self.cursor: Optional[sqlite3.Cursor] = None
         self.read_only = read_only
-        # Only create embedding client if not in read-only mode
-        # (e.g., WebUI doesn't need it for visualization)
-        if not read_only:
-            self.embedding_client = EmbeddingClient(model_name=embedding_model)
-        else:
-            self.embedding_client = None
 
         self.last_iteration: int = 0
         self.best_program_id: Optional[str] = None
@@ -1814,19 +1807,19 @@ class ProgramDatabase:
         program_ids = [row["id"] for row in rows]
         embeddings = [json.loads(row["embedding"]) for row in rows]
 
-        # Use EmbeddingClient for dim reduction and clustering
+        # Dim reduction and clustering of the stored embeddings
         try:
             logger.info(
                 "Recomputing PCA-reduced embedding features for %s programs.",
                 len(program_ids),
             )
-            reduced_2d = self.embedding_client.get_dim_reduction(
+            reduced_2d = reduce_dimensions(
                 embeddings, method="pca", dims=2
             )
-            reduced_3d = self.embedding_client.get_dim_reduction(
+            reduced_3d = reduce_dimensions(
                 embeddings, method="pca", dims=3
             )
-            cluster_ids = self.embedding_client.get_embedding_clusters(
+            cluster_ids = cluster_embeddings(
                 embeddings, num_clusters=num_clusters
             )
         except Exception as e:
@@ -1899,7 +1892,7 @@ class ProgramDatabase:
             program_ids = [row["id"] for row in rows]
             embeddings = [json.loads(row["embedding"]) for row in rows]
 
-            # Use EmbeddingClient for dim reduction and clustering
+            # Dim reduction and clustering of the stored embeddings
             try:
                 logger.info(
                     "Recomputing PCA-reduced embedding features for %s programs.",
@@ -1907,19 +1900,19 @@ class ProgramDatabase:
                 )
 
                 logger.info("Computing 2D PCA reduction...")
-                reduced_2d = self.embedding_client.get_dim_reduction(
+                reduced_2d = reduce_dimensions(
                     embeddings, method="pca", dims=2
                 )
                 logger.info("2D PCA reduction completed")
 
                 logger.info("Computing 3D PCA reduction...")
-                reduced_3d = self.embedding_client.get_dim_reduction(
+                reduced_3d = reduce_dimensions(
                     embeddings, method="pca", dims=3
                 )
                 logger.info("3D PCA reduction completed")
 
                 logger.info(f"Computing GMM clustering with {num_clusters} clusters...")
-                cluster_ids = self.embedding_client.get_embedding_clusters(
+                cluster_ids = cluster_embeddings(
                     embeddings, num_clusters=num_clusters
                 )
                 logger.info("GMM clustering completed")

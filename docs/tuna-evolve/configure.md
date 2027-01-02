@@ -100,8 +100,8 @@ API models.
   `shinka/llm/models/pricing.py`. Each one needs its key in `.env`.
 - **Embedding model.** Use `gemini-embedding-001` with a Gemini key, or
   `text-embedding-3-small` with an OpenAI key. Supported names are in
-  `shinka/llm/embedding.py`. Without one (`embedding_model: null`),
-  `OPENAI_API_KEY` is still required (see
+  `shinka/llm/embedding.py`. Without one (`embedding_model: null`), no key is
+  needed and the novelty check is off (see
   [evolution-config.md](./configuration/evolution/evolution-config.md#embedding_model)).
 - **A model that isn't listed.** If the user wants a newer API or embedding
   model, offer to add it: an entry with its prices in the provider's dict in

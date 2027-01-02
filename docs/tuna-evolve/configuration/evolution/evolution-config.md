@@ -590,12 +590,11 @@ the 2D and 3D maps of the web UI. Supported names are in
 (`gemini-embedding-001`, ...). Each needs its key. Embedding costs count
 toward `max_api_cost`.
 
-With `null`, no program is embedded and the novelty check is skipped. The
-database still creates an OpenAI client for `text-embedding-3-small`, so
-`OPENAI_API_KEY` must be set: without it, the OpenAI library refuses to
-create the client ("Missing credentials") and the run fails at start-up.
+With `null`, no program is embedded, no embedding client is created (so no
+API key is needed for embeddings) and the novelty check is skipped.
 
-`db_config.embedding_model` has no effect: this is the setting that counts.
+This is the only setting that names the embedding model: `db_config` has
+none.
 
 ### `code_embed_sim_threshold`
 
@@ -606,8 +605,8 @@ create the client ("Missing credentials") and the run fails at start-up.
 The novelty check. A new patch whose embedding has a cosine similarity above
 this value with a program of the parent's island counts as too similar. The
 novelty model then decides, if there is one; without one, the patch is
-rejected. A rejected patch is regenerated from the same prompt, up to
-`max_novelty_attempts` times.
+rejected. Each patch is checked once; a rejected patch is regenerated from
+the same prompt, up to `max_novelty_attempts` times.
 
 With the default `1.0`, nothing is ever above the threshold, so the check is
 effectively off. Values around `0.95` to `0.99` reject near-copies. The check
@@ -638,9 +637,8 @@ training data.
 The models that judge whether a patch above the similarity threshold is
 novel after all. Each one compares the patch with the most similar program
 of the island. Without them, a patch above the threshold is always rejected.
-Each judgment counts toward `max_api_cost`. A patch can be judged up to
-`max_novelty_attempts` times per attempt, so up to `max_novelty_attempts²`
-judgments per branch.
+Each judgment counts toward `max_api_cost`. Each patch is judged at most
+once, so a branch makes at most `max_novelty_attempts` judgments.
 
 ### `novelty_llm_kwargs`
 

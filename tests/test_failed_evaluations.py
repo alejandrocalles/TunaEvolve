@@ -14,7 +14,6 @@ import pandas as pd
 import pytest
 from rich.console import Console
 
-import shinka.database.dbase as dbase
 import shinka.launch.slurm as slurm
 from shinka.core.runner import classify_job_results
 from shinka.core.wrap_eval import run_shinka_eval
@@ -382,8 +381,7 @@ def test_program_from_database_row_types():
 # ==============================================================================
 
 @pytest.fixture
-def make_database(monkeypatch):
-    monkeypatch.setattr(dbase, "EmbeddingClient", lambda **kwargs: None)
+def make_database():
     logging.disable(logging.INFO)
     yield lambda **kwargs: ProgramDatabase(DatabaseConfig(db_path=None, migration_interval=10**6, **kwargs))
     logging.disable(logging.NOTSET)

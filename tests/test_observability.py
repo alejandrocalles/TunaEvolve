@@ -19,7 +19,6 @@ import pytest
 import yaml
 
 import shinka.core.runner as runner_module
-import shinka.database.dbase as dbase
 import shinka.database.snapshots as snapshots
 from shinka.cli import export, status
 from shinka.cli.runs import Run
@@ -37,11 +36,6 @@ from shinka.database.snapshots import (
 )
 from shinka.launch import LocalJobConfig
 from shinka.llm import AsyncClientConfig
-
-
-@pytest.fixture(autouse=True)
-def no_embeddings(monkeypatch):
-    monkeypatch.setattr(dbase, "EmbeddingClient", lambda **kwargs: None)
 
 
 def wal_database(path: Path) -> sqlite3.Connection:

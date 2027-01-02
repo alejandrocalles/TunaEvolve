@@ -69,6 +69,88 @@ def get_client_model(model_name: str) -> tuple[Union[openai.OpenAI, genai.Client
     return client, model_to_use
 
 
+def reduce_dimensions(
+    embeddings: list,
+    method: str = "pca",
+    dims: int = 2,
+):
+    """Performs dimensionality reduction on a list of embeddings using
+    various methods. Needs no embedding model: it works on embeddings
+    already computed.
+
+    Args:
+        embeddings: List of embedding vectors
+        method: Dimensionality reduction method ('pca', 'umap', or 'tsne')
+        dims: Number of dimensions to reduce to
+
+    Returns:
+        The transformed embeddings in reduced dimensionality
+    """
+    if isinstance(embeddings, pd.Series):
+        embeddings = embeddings.tolist()
+
+    # Convert list to numpy array if needed
+    X = np.array(embeddings) if isinstance(embeddings, list) else embeddings
+    # preprocess the embeddings using standard scaler
+    from sklearn.preprocessing import StandardScaler
+
+    scaler = StandardScaler()
+    X = scaler.fit_transform(X)
+
+    if method.lower() == "pca":
+        from sklearn.decomposition import PCA
+
+        model = PCA(n_components=dims)
+        return model.fit_transform(X)
+    elif method.lower() == "umap":
+        from umap import UMAP
+
+        model = UMAP(n_components=dims, random_state=42)
+        return model.fit_transform(X)
+    elif method.lower() == "tsne":
+        from sklearn.manifold import TSNE
+
+        model = TSNE(n_components=dims, random_state=42)
+        return model.fit_transform(X)
+    else:
+        raise ValueError("Method must be one of: 'pca', 'umap', 'tsne'")
+
+
+def cluster_embeddings(
+    embeddings: list,
+    num_clusters: int = 4,
+    verbose: bool = False,
+) -> list:
+    """
+    Performs clustering on a list of embeddings using Gaussian Mixture Model.
+    Needs no embedding model: it works on embeddings already computed.
+
+    Args:
+        embeddings: List of embedding vectors
+        num_clusters: Number of clusters to form with GMM.
+        verbose: If True, logs how many embeddings each cluster got.
+
+    Returns:
+        The cluster id of each embedding.
+    """
+    from sklearn.mixture import GaussianMixture
+
+    gmm = GaussianMixture(n_components=num_clusters, random_state=42)
+    gmm.fit(embeddings)
+    clusters = gmm.predict(embeddings)
+
+    # Optionally display detailed cluster information
+    if verbose:
+        logger.info(
+            f"GMM {num_clusters} Clusters ==> Got {len(embeddings)} "
+            f"embeddings with cluster assignments:"
+        )
+        num_members = pd.Series(clusters).value_counts()
+        logger.info(num_members)
+
+    return clusters
+
+
 class EmbeddingClient:
     def __init__(
         self, model_name: str = "text-embedding-3-small", verbose: bool = False
@@ -232,45 +314,8 @@ class EmbeddingClient:
         method: str = "pca",
         dims: int = 2,
     ):
-        """Performs dimensionality reduction on a list of embeddings using
-        various methods.
-
-        Args:
-            embeddings: List of embedding vectors
-            method: Dimensionality reduction method ('pca', 'umap', or 'tsne')
-            dims: Number of dimensions to reduce to
-
-        Returns:
-            The transformed embeddings in reduced dimensionality
-        """
-        if isinstance(embeddings, pd.Series):
-            embeddings = embeddings.tolist()
-
-        # Convert list to numpy array if needed
-        X = np.array(embeddings) if isinstance(embeddings, list) else embeddings
-        # preprocess the embeddings using standard scaler
-        from sklearn.preprocessing import StandardScaler
-
-        scaler = StandardScaler()
-        X = scaler.fit_transform(X)
-
-        if method.lower() == "pca":
-            from sklearn.decomposition import PCA
-
-            model = PCA(n_components=dims)
-            return model.fit_transform(X)
-        elif method.lower() == "umap":
-            from umap import UMAP
-
-            model = UMAP(n_components=dims, random_state=42)
-            return model.fit_transform(X)
-        elif method.lower() == "tsne":
-            from sklearn.manifold import TSNE
-
-            model = TSNE(n_components=dims, random_state=42)
-            return model.fit_transform(X)
-        else:
-            raise ValueError("Method must be one of: 'pca', 'umap', 'tsne'")
+        """See `reduce_dimensions`."""
+        return reduce_dimensions(embeddings, method=method, dims=dims)
 
     def get_embedding_clusters(
         self,
@@ -278,36 +323,8 @@ class EmbeddingClient:
         num_clusters: int = 4,
         verbose: bool = False,
     ) -> list:
-        """
-        Performs clustering on a list of embeddings using Gaussian Mixture Model.
-
-        Args:
-            embeddings: List of embedding vectors
-            num_clusters: Number of clusters to form with GMM.
-            top_k_candidates: Number of top kernels to select per cluster.
-            verbose: If True, prints detailed cluster information.
-
-        Returns:
-            pd.DataFrame: A DataFrame with top candidate kernels from each
-            cluster.
-        """
-        from sklearn.mixture import GaussianMixture
-
-        # Perform GMM clustering on the PCA-reduced embeddings
-        gmm = GaussianMixture(n_components=num_clusters, random_state=42)
-        gmm.fit(embeddings)
-        clusters = gmm.predict(embeddings)
-
-        # Optionally display detailed cluster information
-        if verbose:
-            logger.info(
-                f"GMM {num_clusters} Clusters ==> Got {len(embeddings)} "
-                f"embeddings with cluster assignments:"
-            )
-            num_members = pd.Series(clusters).value_counts()
-            logger.info(num_members)
-
-        return clusters
+        """See `cluster_embeddings`."""
+        return cluster_embeddings(embeddings, num_clusters=num_clusters, verbose=verbose)
 
     def plot_reduced_embeddings(
         self,
