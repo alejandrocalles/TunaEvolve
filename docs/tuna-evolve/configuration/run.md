@@ -39,11 +39,15 @@ because the other settings point at it:
 | Setting | Value in `configs/` | What goes there |
 |---|---|---|
 | `hydra.run.dir` | `${output_dir}` | `.hydra/` (the merged configuration) |
-| `evo_config.results_dir` | `${output_dir}` | the database, a folder per program (`gen_<g>_branch_<b>/`), `best/`, `evolution_run.log`, `experiment_config.yaml`, `meta_memory.json`, stop records |
+| `evo_config.results_dir` | `${output_dir}` | the database, a folder per program (`gen_<g>_branch_<b>/`), `best/`, `evolution_run.log`, `experiment_config.yaml`, `meta_memory.json`, stop records, the launch records (`run_launches.jsonl`, `launches/`) |
+| `db_config.snapshot_dir` | `null`: `<results_dir>/snapshots` | the database snapshots, if `db_config.snapshot_interval_minutes` is set |
 | `training_config.base_output_dir` | `${output_dir}/dpo_checkpoints` | the model of each period |
 | `training_config.log_dir` | `${output_dir}/training_logs` | the records of each training period |
 | `vllm_config.log_dir` | `${output_dir}/vllm_logs` | the output of the vLLM server |
 | `post_evaluation_hook.records_dir` (linear codes tasks) | `${output_dir}/records` | the task's own records |
+
+The [output folder](../overview.md#the-output-folder) section of the
+overview shows what each file holds.
 
 Keep `hydra.run.dir` and `evo_config.results_dir` equal to `output_dir`. An
 evaluation job finds the configuration of its run by looking for `.hydra/` in
@@ -89,7 +93,7 @@ is the same:
 uv run main.py variant@_global_=my_variant run_name=2027.01.02153045
 ```
 
-Only runs without training can be resumed. With training, the launcher refuses
+Only runs without training can be resumed. With training, `main.py` refuses
 to start when the checkpoints folder already holds checkpoints, because it
 would overwrite them (see
 [dpo-training-config.md](./training/dpo-training-config.md#base_output_dir)).

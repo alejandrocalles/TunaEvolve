@@ -13,8 +13,9 @@ import yaml
 from shinka.core.provenance import LAUNCHES_FILE
 from shinka.database.snapshots import newest_snapshot, snapshot_folder
 
-# Written by the runner at every launch, from any entry point (the launch's
-# `config.yaml` exists only when the entry point passes its configuration)
+# The evolution, job and database configurations as the runner received them,
+# defaults included, rewritten by both runners at every launch, whatever the
+# entry point (see `_save_experiment_config` in `shinka/core/runner.py`)
 EXPERIMENT_CONFIG_FILE = "experiment_config.yaml"
 
 
@@ -54,8 +55,7 @@ class Run:
         run_dir = Path(run_dir)
         if not run_dir.is_dir():
             raise RunError(f"No run folder at {run_dir}")
-        launches = read_launches(run_dir)
-        return cls(run_dir=run_dir, launches=launches, settings=read_settings(run_dir, launches))
+        return cls(run_dir=run_dir, launches=read_launches(run_dir), settings=read_settings(run_dir))
 
     @property
     def last_launch(self) -> Optional[Dict[str, Any]]:
@@ -100,10 +100,14 @@ def read_launches(run_dir: Path) -> List[Dict[str, Any]]:
 
 
 class _LenientLoader(yaml.SafeLoader):
-    """A safe loader that reads the Python objects `yaml.dump` may have
-    written (e.g. in `experiment_config.yaml`) as `None`."""
+    """A safe loader for the files written with `yaml.dump`, like
+    `experiment_config.yaml`: tuples are read as lists, and other Python
+    objects (e.g. a model-selection strategy) as `None`."""
 
 
+_LenientLoader.add_constructor(
+    "tag:yaml.org,2002:python/tuple", lambda loader, node: loader.construct_sequence(node, deep=True)
+)
 _LenientLoader.add_multi_constructor("", lambda loader, suffix, node: None)
 
 
@@ -115,15 +119,12 @@ def _load_yaml(path: Path) -> Optional[Dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def read_settings(run_dir: Path, launches: List[Dict[str, Any]]) -> RunSettings:
-    """The settings of the last launch: from its resolved configuration
-    (`launches/<NNN>/config.yaml`), or else from `experiment_config.yaml`."""
-    config_name = launches[-1].get("config") if launches else None
-    if config_name:
-        path = run_dir / config_name
-        config = _load_yaml(path)
-        if config is not None:
-            return _settings(config.get("evo_config"), config.get("db_config"), path)
+def read_settings(run_dir: Path) -> RunSettings:
+    """The settings of the last launch, from `experiment_config.yaml`: the
+    values the runner used, defaults included (the launch's resolved
+    configuration, `launches/<NNN>/config.yaml`, only has the keys set in the
+    YAML files, and only exists when the entry point passes it). All `None`
+    without the file."""
     path = run_dir / EXPERIMENT_CONFIG_FILE
     config = _load_yaml(path) if path.is_file() else None
     if config is not None:

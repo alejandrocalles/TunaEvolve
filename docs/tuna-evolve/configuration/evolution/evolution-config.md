@@ -10,7 +10,7 @@ when the run stops.
 | YAML key | `evo_config` |
 | Set in | `configs/evolution/*.yaml`; the task file (`task_sys_msg`, `language`, `init_program_path`, `run_fingerprint`, ...); `configs/cluster/*.yaml` (`job_type`); `configs/tuna_config.yaml` (run safety) |
 | Read by | `TunaEvolutionRunner` (`main.py`); `EvolutionRunner` (`shinka_launch`) |
-| Origin | ShinkaEvolve. TunaEvolve added `async_llm_client_config`, `novelty_async_llm_client_config` and the run-safety fields |
+| Origin | ShinkaEvolve. TunaEvolve added `async_llm_client_config`, `novelty_async_llm_client_config`, the run-safety fields and `copy_source_code` |
 
 > **Use `configs/evolution/tuna_small_budget.yaml`** (or a copy of it) with
 > `main.py`. The other files in `configs/evolution/` were written for
@@ -135,7 +135,10 @@ inspirations, and the novelty check is skipped.
 The folder of the run: the database (`db_config.db_path` inside it), one
 folder per program (`gen_<g>_branch_<b>/`, with `main.<ext>`, the patch, and
 `results/`), `best/` (a copy of the best program's folder), `evolution_run.log`,
-`experiment_config.yaml`, `meta_memory.json` and stop records.
+`experiment_config.yaml`, `meta_memory.json`, stop records, the records of
+each launch (`run_launches.jsonl` and `launches/`, see
+[`copy_source_code`](#copy_source_code)) and the database snapshots (see
+[database-config.md](../database/database-config.md#snapshots)).
 
 Keep it `${output_dir}`: evaluation jobs find the run's configuration by
 looking for `.hydra/` above their results folder (see
@@ -639,8 +642,8 @@ run_fingerprint:
 - Constants that live in the task's Python files must be kept in step by
   hand. Interpolate the ones that are arguments of `evaluate_function`.
 - A database without a stamp (made before stamps existed) is stamped with the
-  current fingerprint. A resumed run that declares no fingerprint, when the
-  database has one, is refused.
+  current fingerprint, or `null` if the task declares none. A resumed run
+  that declares no fingerprint, when the database has one, is refused.
 
 ### `allow_fingerprint_mismatch`
 
@@ -652,6 +655,28 @@ Resume a run whose `run_fingerprint` differs from its database's. A warning
 lists the differences, and the database is stamped with the new fingerprint.
 Use it when the change doesn't affect the scores, e.g. a fingerprint key that
 was added or renamed.
+
+## Records
+
+Each launch of a run, first or resumed, by `main.py` or `shinka_launch`,
+appends a line to `run_launches.jsonl` in `results_dir` and writes
+`launches/<NNN>/`: the resolved configuration, the version of the code (the
+commit and the uncommitted changes), the packages installed, and the first
+generation the launch runs. See "The output folder" in
+[overview.md](../../overview.md#the-output-folder).
+
+### `copy_source_code`
+
+| Type | Default | In `configs/` |
+|---|---|---|
+| `bool` | `False` | not set |
+
+Also copy the code to `launches/<NNN>/code/` at each launch: `shinka/`,
+`configs/`, `main.py`, `pyproject.toml`, `uv.lock`, `.python-version` and
+the task's folders, about 6 MB. Set it when the repository may be deleted or
+rewritten before the results are analysed: without the copy, the code is
+rebuilt from the commit and the saved changes. Without git, the code is
+always copied.
 
 ## Checked at start-up
 
@@ -665,7 +690,7 @@ was added or renamed.
   (`TunaEvolutionRunner`).
 - `llm_dynamic_selection` must be `null`, `ucb`, `ucb1` or a `BanditBase`.
 - The `local-` models must fit the vLLM server: one model, the trained one
-  with training (`TunaEvolveLauncher`, before generation 0).
+  with training (`main.py`, before the runner is built).
 - A resumed run's `run_fingerprint` must match its database's, unless
   `allow_fingerprint_mismatch` is set.
 

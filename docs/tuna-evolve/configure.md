@@ -171,72 +171,51 @@ A run whose task fingerprint changed is refused unless
 
 ### What a run records
 
-Each launch, first or resumed, appends a line to `run_launches.jsonl` in the
-results directory and writes `launches/<NNN>/`: the resolved configuration,
-the version of the code (the commit, and the uncommitted changes), the
-packages installed, and the first generation the launch runs. The programs of
-the local model are stamped with the training period of the weights that
-wrote them. See "The output folder" in [overview.md](./overview.md).
+Each launch, first or resumed, records the resolved configuration, the
+version of the code and the packages in `run_launches.jsonl` and
+`launches/<NNN>/` (see
+[The output folder](./overview.md#the-output-folder)). Tell the user:
 
-Don't change the repository while a run is going, not even with a
-`git checkout` or `git pull`: each evaluation job loads the code when it
-starts, so a running run would evaluate its next programs with the new code,
-and its launch record would describe the old one. Use a separate clone or git
-worktree to work on the code during a run.
+- Don't change the repository while a run is going, not even with a
+  `git checkout` or `git pull`: each evaluation job loads the code when it
+  starts, so the run would evaluate its next programs with the new code while
+  its launch record describes the old one. Use a separate clone or git
+  worktree to work on the code during a run.
+- Never put secrets (API keys, tokens, passwords) in a configuration file or
+  on the command line: the configuration is printed, logged and saved with
+  each launch, as it is. Secrets go in `.env` at the repository root; the key
+  of the vLLM server is read from the variable named by
+  `vllm_config.api_key_env_name` (`VLLM_API_KEY` by default, see
+  [vllm-config.md](./configuration/inference/vllm-config.md#api_key_env_name)).
+- Keep the output folders of runs out of the repository and of the tasks'
+  folders, or in folders git ignores (the default `results/` is).
 
-Never put secrets (API keys, tokens, passwords) in a configuration file or
-on the command line: the configuration is printed, logged and saved with each
-launch, as it is. Secrets go in `.env` at the repository root, which is
-loaded at launch and passed on to the vLLM server. The key of the vLLM server
-itself is read from the variable named by `vllm_config.api_key_env_name`
-(`VLLM_API_KEY` by default).
-
-Keep the output folders of runs out of the repository and of the tasks'
-folders, or in folders git ignores (the default `results/` is): a launch
-skips the folders of other runs when it records the code, with a warning.
-
-Suggest `evo_config.copy_source_code=true` if the user wants a copy of the
-code with each launch (about 6 MB: `shinka/`, `configs/`, `main.py`,
-`pyproject.toml`, `uv.lock` and the task's folders), e.g. because the
-repository may be deleted or rewritten before the results are analysed. It is
-off by default; without git, the code is always copied.
+Suggest `evo_config.copy_source_code=true` (about 6 MB per launch) if the
+repository may be deleted or rewritten before the results are analysed (see
+[evolution-config.md](./configuration/evolution/evolution-config.md#copy_source_code)).
 
 ### Following a run from another machine
 
-A run's database (`evolution_db.sqlite`) can be read safely only on the
-machine that runs it: SQLite can't share it across machines, even on a shared
-file system. To follow the run from elsewhere, e.g. a cluster's login node,
-the runner can copy it at intervals into snapshots, which
-`tuna_status` and `tuna_export` read from any machine that sees the output
-folder. They are off by default.
-
-Suggest them when the run goes on Bolt, or on any other platform where the
-user will check on it from a machine other than the one it runs on, or will
-analyse it while it runs: `db_config.snapshot_interval_minutes=10`. Also:
-
-- `db_config.snapshot_keep` (3): the number of snapshots kept. Each one is a
-  full copy of the database, embeddings included, so the run uses that many
-  times its size on disk; the log gives the size and time of each snapshot.
-- `db_config.snapshot_dir`: where they go, `<output_dir>/snapshots/` by
-  default; a relative path is relative to the output folder. It must be the
-  run's own folder: older snapshots in it are deleted.
-
-A snapshot is also taken at the end of each evolution period and when the run
-stops, early or not. Then, with the run's output folder:
+A run's database can be opened safely only on the machine that runs it. For
+a run that will be followed or analysed from another machine (on Bolt, from a
+cluster's login node, ...), suggest snapshots of the database:
+`db_config.snapshot_interval_minutes=10` (off by default; details in
+[database-config.md](./configuration/database/database-config.md#snapshots)).
+Each snapshot is a full copy of the database, and the newest 3
+(`db_config.snapshot_keep`) are kept. Then, from any machine that sees the
+output folder:
 
 ```bash
-uv run tuna_status <output_dir>              # its state: progress, best program, cost, models...
-uv run tuna_status <output_dir> --watch 60   # again every minute; --json for scripts
-uv run tuna_export <output_dir> -o programs.jsonl   # one JSON object per program
-uv run tuna_export <output_dir> --improvements      # only the programs that improved the best score
+uv run tuna_status <output_dir>              # progress, best program, cost, models...; --watch 60, --json
+uv run tuna_export <output_dir> -o programs.jsonl   # one JSON object per program; --improvements, --with-code
 ```
 
-`tuna_export --with-code` adds the code of each program. `--db <path>` reads
-another database than the newest snapshot, e.g. that of a stopped run. Never
-use it on the live database of a running run from another machine, nor open
-that database there in any other way (the web UI, `sqlite3`,
-`load_programs_to_df`): use a snapshot. See "The output folder" in
-[overview.md](./overview.md) for what the commands show.
+Both read only snapshots (`tuna_export --db <path>` reads another database,
+e.g. that of a stopped run). Never open the live database of a running run
+from another machine, with these commands, the web UI, `sqlite3` or
+`load_programs_to_df`. See
+[the overview](./overview.md#snapshots-tuna_status-and-tuna_export) for what
+the commands show.
 
 ## Step 5: Training
 

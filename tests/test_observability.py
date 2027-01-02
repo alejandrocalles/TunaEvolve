@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -23,7 +24,7 @@ import shinka.database.snapshots as snapshots
 from shinka.cli import export, status
 from shinka.cli.runs import Run
 from shinka.core.provenance import LAUNCHES_FILE, MODEL_CHECKPOINT_METADATA_KEY
-from shinka.core.run_safety import BUDGET_STOP_FILE, CostLedger
+from shinka.core.run_safety import BUDGET_STOP_FILE, FINGERPRINT_METADATA_KEY, CostLedger
 from shinka.core.runner import EvolutionConfig, EvolutionRunner, TunaEvolutionRunner
 from shinka.database import DatabaseConfig, Program, ProgramDatabase
 from shinka.database.program_fields import prompt_sha256
@@ -344,14 +345,15 @@ def run_dir(tmp_path):
                                            ["bad reply b", "retry b"], first_reply_status="invalid_patch")))
     db.add(Program(id="c", code="x = 3\n", generation=2, branch_id=0, correct=True, combined_score=1.5, parent_id="a",
                    metadata=patch_metadata("local-m", 1, OK, 0.0, ["reply c"], period=1)))
+    # as `TunaEvolutionRunner` stamps it, for a task without a fingerprint
+    db.set_metadata_value(FINGERPRINT_METADATA_KEY, None)
     db.conn.close()
 
-    config = {
-        "evo_config": {"num_generations": 10, "num_branches_per_generation": 2, "max_api_cost": 5},
-        "db_config": {"num_islands": 2, "snapshot_interval_minutes": 10, "snapshot_dir": None},
-    }
-    (out / "launches" / "001").mkdir(parents=True)
-    (out / "launches" / "001" / "config.yaml").write_text(yaml.safe_dump(config))
+    write_experiment_config(
+        out,
+        EvolutionConfig(num_generations=10, num_branches_per_generation=2, max_api_cost=5),
+        DatabaseConfig(num_islands=2, snapshot_interval_minutes=10),
+    )
     launches = [
         {"launch": 0, "time": "2026-12-31T10:00:00+00:00", "resumed": False, "first_generation": 0,
          "entry_point": "main.py", "config": None},
@@ -360,6 +362,12 @@ def run_dir(tmp_path):
     ]
     (out / LAUNCHES_FILE).write_text("".join(json.dumps(line) + "\n" for line in launches) + '{"cut off')
     return out
+
+
+def write_experiment_config(out, evo_config, db_config):
+    """`experiment_config.yaml` as the runners write it (`_save_experiment_config`)."""
+    config = {"evolution_config": asdict(evo_config), "database_config": asdict(db_config)}
+    (out / "experiment_config.yaml").write_text(yaml.dump(config, default_flow_style=False, indent=2))
 
 
 def snapshot_run(run_dir, taken_at=datetime(2026, 12, 31, 14, 5, 12, tzinfo=timezone.utc)):
@@ -421,6 +429,16 @@ def test_the_status_reports_an_early_stop_and_whether_it_is_older_than_the_last_
     assert "[before the last launch]" in status.format_status(state)
 
 
+def test_a_database_without_a_run_fingerprint_is_counted_as_the_synchronous_runner_counts(run_dir):
+    connection = sqlite3.connect(run_dir / "evolution_db.sqlite")
+    connection.execute("DELETE FROM metadata_store WHERE key = ?", (FINGERPRINT_METADATA_KEY,))
+    connection.commit()
+    connection.close()
+    # one program is enough: generation 2 counts, though it has 1 of its 2 branches
+    state = status.collect_status(Run.read(run_dir), snapshot_run(run_dir))
+    assert state["generations"]["completed"] == 3
+
+
 def test_completed_generations_are_counted_as_the_runners_count_them():
     counts = {0: 2, 1: 2, 2: 1, 3: 2}
     assert status.completed_generations(counts, 0, 2, 2, all_branches=True) == 2
@@ -449,28 +467,50 @@ def test_the_status_command(run_dir, capsys):
 
 
 def test_the_status_reads_the_snapshot_folder_of_the_last_launch(run_dir, capsys):
-    config_path = run_dir / "launches" / "001" / "config.yaml"
-    config = yaml.safe_load(config_path.read_text())
-    config["db_config"]["snapshot_dir"] = "elsewhere"
-    config_path.write_text(yaml.safe_dump(config))
+    write_experiment_config(
+        run_dir,
+        EvolutionConfig(num_generations=10, num_branches_per_generation=2),
+        DatabaseConfig(num_islands=2, snapshot_interval_minutes=10, snapshot_dir="elsewhere"),
+    )
     take_snapshot(run_dir / "evolution_db.sqlite", run_dir / "elsewhere", keep=3)
     assert status.main([str(run_dir), "--json"]) == 0
     assert "/elsewhere/" in json.loads(capsys.readouterr().out)["snapshot"]["path"]
 
 
-def test_the_settings_come_from_the_experiment_config_without_a_launch_config(run_dir):
-    (run_dir / LAUNCHES_FILE).unlink()
-    # written with yaml.dump, possibly with Python objects
-    (run_dir / "experiment_config.yaml").write_text(
-        "evolution_config:\n  num_generations: 7\n  num_branches_per_generation: 2\n"
-        "  llm_dynamic_selection: !!python/object:shinka.llm.AsymmetricUCB {}\n"
-        "database_config:\n  num_islands: 2\n  snapshot_interval_minutes: 5\n"
+def test_the_settings_are_those_the_runner_used(tmp_path):
+    """Read from the `experiment_config.yaml` a real runner writes: with the
+    class defaults, tuples and Python objects (read as lists and `None`)."""
+    from shinka.llm import AsymmetricUCB
+
+    runner = make_runner(TunaEvolutionRunner, tmp_path)
+    runner.db.conn.close()
+    settings = Run.read(tmp_path / "out").settings
+    assert settings.num_generations == 5 and settings.snapshot_interval_minutes == 60
+    # not set by `make_runner`: the class defaults
+    assert settings.num_branches_per_generation == EvolutionConfig().num_branches_per_generation
+    assert settings.num_islands == DatabaseConfig().num_islands
+    assert settings.snapshot_dir is None and settings.max_api_cost is None
+
+    write_experiment_config(
+        tmp_path / "out",
+        EvolutionConfig(num_generations=7, patch_types=("diff",),
+                        llm_dynamic_selection=AsymmetricUCB(arm_names=["a", "b"])),
+        DatabaseConfig(snapshot_interval_minutes=5),
     )
+    assert "!!python" in (tmp_path / "out" / "experiment_config.yaml").read_text()
+    settings = Run.read(tmp_path / "out").settings
+    assert (settings.num_generations, settings.snapshot_interval_minutes) == (7, 5)
+
+
+def test_without_settings_or_launch_records_the_status_says_what_it_knows(run_dir):
+    (run_dir / LAUNCHES_FILE).unlink()
+    (run_dir / "experiment_config.yaml").unlink()
     run = Run.read(run_dir)
-    assert (run.settings.num_generations, run.settings.num_islands, run.settings.snapshot_interval_minutes) == (7, 2, 5)
+    assert run.settings.num_generations is None
     state = status.collect_status(run, snapshot_run(run_dir))
-    assert state["launch"] is None
-    assert "no launch record" in status.format_status(state)
+    assert state["launch"] is None and state["generations"]["completed"] is None
+    text = status.format_status(state)
+    assert "newest generation 2 of ?, no launch record" in text and "(no cap)" in text
 
 
 # ==============================================================================

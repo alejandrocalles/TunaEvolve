@@ -90,7 +90,8 @@ def completed_generations(
     """The number of generations completed, as the runner counts them: from 0
     up to the first one that isn't complete.
 
-    For `TunaEvolutionRunner` (`all_branches`), a generation is complete once
+    For `TunaEvolutionRunner` (`all_branches`: the database has a run
+    fingerprint stamp), a generation is complete once
     it has all its programs (`num_islands` for generation 0, one per branch
     after), and those below `first_generation`, left by an earlier process,
     count as complete. For `EvolutionRunner`, once it has one program.
@@ -125,6 +126,8 @@ def collect_status(run: Run, snapshot: Path, now: Optional[datetime] = None) -> 
     try:
         programs = read_programs(connection)
         best_id_row = _metadata_value(connection, "best_program_id")
+        # `TunaEvolutionRunner` stamps a run fingerprint, `null` if there is
+        # none, in every database it starts or resumes; `EvolutionRunner` never does
         is_tuna_run = _metadata_value(connection, FINGERPRINT_METADATA_KEY) is not None
         best = _best_program(connection, programs, best_id_row["value"] if best_id_row else None)
     finally:
@@ -137,7 +140,6 @@ def collect_status(run: Run, snapshot: Path, now: Optional[datetime] = None) -> 
     own = [program for program in programs if not is_island_copy(program.metadata)]
 
     first_generation = launch.get("first_generation", 0) if launch else 0
-    is_tuna_run = is_tuna_run or (launch or {}).get("entry_point") == "main.py"
 
     return strict_json({
         "run": str(run.run_dir),

@@ -427,6 +427,18 @@ def test_database_without_a_stamp_is_stamped_on_resume(tmp_path):
     assert stored_fingerprint(runner) == {"n": 50}
 
 
+def test_database_without_a_stamp_is_stamped_on_resume_even_without_a_fingerprint(tmp_path):
+    """Every database of the runner has the stamp (`tuna_status` relies on it)."""
+    runner = make_runner(tmp_path)
+    add_generation(runner.db, 0, 1)
+    assert runner.db.get_metadata_value(FINGERPRINT_METADATA_KEY) is None
+    runner.db.cursor.execute("SELECT count(*) FROM metadata_store WHERE key = ?", (FINGERPRINT_METADATA_KEY,))
+    assert runner.db.cursor.fetchone()[0] == 0
+    assert runner._resume_or_start(resuming_run=True) is True
+    runner.db.cursor.execute("SELECT count(*) FROM metadata_store WHERE key = ?", (FINGERPRINT_METADATA_KEY,))
+    assert runner.db.cursor.fetchone()[0] == 1 and stored_fingerprint(runner) is None
+
+
 def test_empty_database_is_restamped(tmp_path):
     """A database without programs is a new run: its stamp is not checked."""
     runner = make_runner(tmp_path, run_fingerprint={"n": 50})

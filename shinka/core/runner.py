@@ -2180,9 +2180,12 @@ class TunaEvolutionRunner:
         or, when resuming, checks that it is the one stamped there.
 
         A database without a stamp (made before stamps existed, or without a
-        fingerprint) is stamped. A resumed run whose fingerprint differs from
-        the stamp, or declares none when there is one, is refused unless
-        `evo_config.allow_fingerprint_mismatch` is set; then it is re-stamped.
+        fingerprint) is stamped, with `null` if the configuration declares no
+        fingerprint: every database of this runner has the stamp, which tells
+        `tuna_status` how it counts completed generations. A resumed run whose
+        fingerprint differs from the stamp, or declares none when there is one,
+        is refused unless `evo_config.allow_fingerprint_mismatch` is set; then
+        it is re-stamped.
         """
         current = self.evo_config.run_fingerprint
         if not resuming_run:
@@ -2194,7 +2197,7 @@ class TunaEvolutionRunner:
         if stored is None:
             if current is not None:
                 logger.info("The database has no run fingerprint: stamping it with the configuration's.")
-                self.db.set_metadata_value(FINGERPRINT_METADATA_KEY, dump_fingerprint(current))
+            self.db.set_metadata_value(FINGERPRINT_METADATA_KEY, dump_fingerprint(current))
             return
 
         differences = fingerprint_differences(stored, current)

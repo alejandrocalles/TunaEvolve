@@ -1,16 +1,17 @@
 # `DatabaseConfig`
 
 The program database: where it is stored, how the population is split into
-islands, which programs are kept as elites, and how the parent and the
-inspirations of each generation are chosen.
+islands, which programs are kept as elites, how the parent and the
+inspirations of each generation are chosen, and the snapshots that let other
+machines read it.
 
 | | |
 |---|---|
 | Class | `shinka.database.DatabaseConfig` ([`shinka/database/dbase.py`](../../../../shinka/database/dbase.py)) |
 | YAML key | `db_config` |
 | Set in | `configs/database/island_small.yaml`, `island_medium.yaml`, `island_large.yaml` |
-| Read by | `ProgramDatabase` and its helpers: `islands.py` (islands, migration), `parents.py` (parent selection), `inspirations.py` (inspirations) |
-| Origin | ShinkaEvolve |
+| Read by | `ProgramDatabase` and its helpers: `islands.py` (islands, migration), `parents.py` (parent selection), `inspirations.py` (inspirations); `DatabaseSnapshots` (`snapshots.py`), in both runners |
+| Origin | ShinkaEvolve. TunaEvolve added the snapshot settings |
 
 ```yaml
 db_config:
@@ -68,6 +69,65 @@ The web UI (`shinka_visualize`) reads this file.
 
 A results folder that already has this file, with at least one program, is
 resumed.
+
+The database is in SQLite's WAL mode, which works only when every process
+that opens it is on the same machine, even on a shared filesystem. Open it
+only on the machine that runs the run, or once the run has stopped. From
+other machines, read its [snapshots](#snapshots).
+
+## Snapshots
+
+With `snapshot_interval_minutes`, the runner copies the database at that
+interval into `snapshots/evolution_db.<time>.sqlite` (the time of the copy, in
+UTC), and once more at the end of each evolution period and when the run
+stops, early or not. `uv run tuna_status` and `uv run tuna_export` read only
+these copies, from any machine that sees the output folder (see
+[The output folder](../../overview.md#snapshots-tuna_status-and-tuna_export)
+in the overview). A snapshot can also restore a damaged database (see
+[troubleshooting.md](../../troubleshooting.md#a-damaged-database)).
+
+A snapshot is consistent (one state of the database, copied in a single step
+of SQLite's backup API, which doesn't block the runner), never changes once
+written, and needs no `-wal` or `-shm` file: open it read-only with
+`immutable=1`. It is written under a temporary name and renamed once
+complete, so it is never seen half-written. The copy runs in a worker thread,
+never two at once, and a failed copy is logged without stopping the run.
+Both runners take them.
+
+### `snapshot_interval_minutes`
+
+| Type | Default | In `configs/` |
+|---|---|---|
+| `float \| None` | `None` | `null` |
+
+The minutes between two snapshots, or `null` for none. The first one is
+taken one interval after the runner starts. Each snapshot is a full copy of
+the database, embeddings included: the log gives the size and time of each,
+to choose an interval from. `10` suits most runs. Set it when the run will be
+followed or analysed from another machine, e.g. on Bolt or from a cluster's
+login node.
+
+### `snapshot_keep`
+
+| Type | Default | In `configs/` |
+|---|---|---|
+| `int` | `3` | `3` |
+
+The number of snapshots kept: after each one, the oldest beyond this number
+are deleted. The run uses that many times the size of its database on disk.
+
+### `snapshot_dir`
+
+| Type | Default | In `configs/` |
+|---|---|---|
+| `str \| None` | `None` | `null` |
+
+The folder of the snapshots, relative to `evo_config.results_dir` unless
+absolute. With `null`, `<results_dir>/snapshots`. Set it only to put them on
+another filesystem. Give each run its own folder, since the oldest snapshots
+in it are deleted, whichever run wrote them. `tuna_status` and `tuna_export`
+find the folder in the run's `experiment_config.yaml`, so an absolute path
+must be the same on the machines that read it.
 
 ## Islands
 
@@ -295,7 +355,9 @@ number switches parents after every generation.
 
 ## Checked at start-up
 
-None of these values is validated when the class is created. An unknown
+`snapshot_interval_minutes` must be positive or `null`, and `snapshot_keep`
+an integer of at least 1. None of the other values is validated when the
+class is created. An unknown
 `parent_selection_strategy` only fails when a parent is first selected by
 strategy (once every island has a correct program), with "Unknown parent
 selection strategy".
