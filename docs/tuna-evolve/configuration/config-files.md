@@ -34,9 +34,9 @@ of `evo_config`, so that they can be set from the command line.
 | File | For | Generations | Branches | Parallel jobs | Models | Other settings |
 |---|---|---|---|---|---|---|
 | `tuna_small_budget.yaml` | `main.py` | 20 | 8 | 4 | `gemini-3-flash-preview`, `local-google/gemma-3-12b-it` | `full`/`diff` at 0.5 each; 10 patch attempts; `gemini-embedding-001`; `async_llm_client_config` |
-| `small_budget.yaml` | `shinka_launch` | 20 | 3 | 1 | `gpt-4.1` | `diff`/`full` at 0.5 each; 10 patch attempts; `text-embedding-3-small` |
-| `medium_budget.yaml` | `shinka_launch` | 100 | 6 (default) | 10 | six API models, UCB selection | `diff`/`full`/`cross` at 0.6/0.3/0.1; 3 attempts; meta-recommendations every 10 programs (`gpt-4.1`) |
-| `large_budget.yaml` | `shinka_launch` | 300 | 6 (default) | 6 | five API models, UCB selection | `diff`/`full`/`cross` at 0.4/0.4/0.2; 3 attempts; meta-recommendations every 10 programs (`gpt-4.1`) |
+| `small_budget.yaml` | `shinka_launch` | 20 | 3 | 1 | `gpt-6.2-sol` | `diff`/`full` at 0.5 each; 10 patch attempts; `text-embedding-3-small` |
+| `medium_budget.yaml` | `shinka_launch` | 100 | 6 (default) | 10 | six API models, UCB selection | `diff`/`full`/`cross` at 0.6/0.3/0.1; 3 attempts; meta-recommendations every 10 programs (`gpt-6.2-sol`) |
+| `large_budget.yaml` | `shinka_launch` | 300 | 6 (default) | 6 | five API models, UCB selection | `diff`/`full`/`cross` at 0.4/0.4/0.2; 3 attempts; meta-recommendations every 10 programs (`gpt-6.2-sol`) |
 
 **Only `tuna_small_budget.yaml` works with `main.py`.** The others lack
 `async_llm_client_config`, which `TunaEvolutionRunner` requires. To use their
@@ -63,7 +63,7 @@ All three use 4 archive inspirations and 2 top-k inspirations. See
 | `linear_codes_tk.yaml` | `examples/linear_codes_tk/` | the same problem with a toolkit of operations. Uses all three hooks, text feedback and a `run_fingerprint` |
 | `circle_packing.yaml` | `examples/circle_packing/` | packing 26 circles in a unit square. No `run_fingerprint` |
 | `novelty_generator.yaml` | `examples/novelty_generator/` | novel text art, scored by an LLM judge (Claude Sonnet on Bedrock): each evaluation costs API credits. No `run_fingerprint` |
-| `agent_design.yaml` | `examples/agent_design/` | an LLM agent scaffold that solves AIME problems (a US high-school math competition) with `gpt-4.1-nano`, at most 10 queries per problem. Each evaluation costs API credits and needs `OPENAI_API_KEY`. Uses text feedback and a `run_fingerprint` |
+| `agent_design.yaml` | `examples/agent_design/` | an LLM agent scaffold that solves AIME problems (a US high-school math competition) with `gpt-5.6-luna`, at most 10 queries per problem. Each evaluation costs API credits and needs `OPENAI_API_KEY`. Uses text feedback and a `run_fingerprint` |
 
 Each task sets `exp_name`, a `distributed_job_config`
 (`SlurmCondaJobConfig`, with `eval_program_path: shinka/eval_hydra.py`), and

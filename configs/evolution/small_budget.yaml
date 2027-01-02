@@ -11,7 +11,7 @@ evo_config:
   max_patch_attempts: 10
   num_branches_per_generation: 3
   llm_models:
-    - "gpt-4.1"
+    - "gpt-6.2-sol"
   llm_dynamic_selection: null
   embedding_model: "text-embedding-3-small"
   results_dir: ${output_dir}

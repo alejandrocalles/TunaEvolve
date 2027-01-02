@@ -20,8 +20,8 @@ def evaluate_with_lm_judge(
         make_lm_input_and_output_processors),
     llm_judge_names=[
         "azure-gpt-4.1",
-        "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
-        "gemini-2.5-pro",
+        "bedrock/us.anthropic.claude-sonnet-5-5",
+        "gemini-3.1-pro-preview",
     ],
     llm_judge_kwargs=dict(
         temperatures=0.0,

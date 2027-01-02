@@ -10,7 +10,7 @@ evaluate_function:
   _target_: examples.agent_design.evaluate.main
   program_path: ???
   results_dir: ???
-  model_name: "gpt-4.1-nano"   # the model the agent queries; must be priced in examples/agent_design/utils.py
+  model_name: "gpt-5.6-luna"   # the model the agent queries; must be priced in examples/agent_design/utils.py
   year: 2024                   # the AIME year whose problems are evaluated (30 problems; 1983-2025 available)
   num_experiment_runs: 3       # the score is the mean accuracy over these runs
   max_calls: 10                # the most LLM queries the agent may make per problem
@@ -41,7 +41,7 @@ evo_config:
     Some potential directions to explore include:
     1. Chain-of-thought prompting
     2. Multi-step reasoning and reflection
-    3. Temperature sampling and ensembling of answers (e.g. 0.0, 0.5, 1.0)
+    3. Sampling several answers and ensembling them (the models are reasoning models that always sample at temperature 1.0: a `temperature` argument has no effect)
     4. Few-shot example construction
     5. Different expert prompts (e.g. "You are a skilled mathematician.")
     6. Tree search methods (e.g. beam search, tree of thoughts)

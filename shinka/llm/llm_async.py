@@ -1,12 +1,12 @@
 import logging
 import asyncio
 import dataclasses
-from typing import Dict, List, Union, Optional
+from typing import Any, Dict, List, Mapping, Union, Optional
 
 import aiolimiter
 from pydantic import BaseModel
 
-from .query import sample_model_kwargs, query_async
+from .query import as_param_list, sample_model_kwargs, query_async, validate_model_kwargs
 from .models import QueryResult
 from .dynamic_sampling import BanditBase, FixedSampler
 
@@ -42,7 +42,7 @@ class AsyncLLMClient:
     def __init__(
         self,
         config: AsyncClientConfig,
-        model_names: Union[List[str], str] = "gpt-4o-2024-05-13",
+        model_names: Union[List[str], str] = "gpt-5.6-sol",
         model_selection: Optional[BanditBase] = None,
         temperatures: Union[float, List[float]] = 0.75,
         max_tokens: Union[int, List[int]] = 4096,
@@ -50,6 +50,7 @@ class AsyncLLMClient:
         model_sample_probs: Optional[List[float]] = None,
         output_model: Optional[BaseModel] = None,
         verbose: bool = True,
+        model_kwargs: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ):
         """Initialize this client.
 
@@ -61,26 +62,37 @@ class AsyncLLMClient:
                 name must be compatible with the function `get_llm_client`
                 in `shinka/llm/client.py`.
             temperatures:
-                The temperature(s) for generation. If a list, one of them is
-                drawn at random for each query, independently of the model
-                drawn: a value can't be tied to a model. Reasoning models
-                get 1.0 instead, and models that reject sampling parameters
-                get none.
+                The temperature(s) for generation: an int, a float or a list
+                of them. If a list, one of them is drawn at random for each
+                query. Reasoning models get 1.0 instead, and models that
+                reject sampling parameters get none.
             max_tokens:
                 The maximum number of output tokens. If a list, one of them
-                is drawn at random for each query, independently of the
-                model drawn: a value can't be tied to a model. Claude models
-                that think are capped at 16384.
+                is drawn at random for each query. Claude models that think
+                are capped at 16384.
             reasoning_efforts:
                 The reasoning effort(s) of reasoning models ("auto" keeps
                 the model's default). If a list, one of them is drawn at
-                random for each query, independently of the model drawn.
+                random for each query.
+            model_kwargs:
+                Per-model overrides of the three parameters above, e.g.
+                `{"gpt-6.2-sol": {"reasoning_efforts": ["low", "high"]}}`. Each
+                key must be in `model_names`. Once a model is drawn, each of
+                its parameters is drawn from its override if it has one,
+                else from the global value. The rules above still apply; an
+                override they change is reported with a warning. An entry
+                may also set `thinking` (true/false, "on"/"off") to turn the
+                model's thinking on or off; a model that can't follow its
+                setting raises an error here.
         """
-        self.temperatures = temperatures
-        self.max_tokens = max_tokens
+        self.temperatures = as_param_list(temperatures, "temperatures")
+        self.max_tokens = as_param_list(max_tokens, "max_tokens")
         if isinstance(model_names, str):
             model_names = [model_names]
         self.model_names = model_names
+        self.model_kwargs = validate_model_kwargs(
+            model_names, model_kwargs, self.max_tokens, reasoning_efforts
+        )
         if not isinstance(model_selection, BanditBase):
             assert model_selection is None
             model_selection = FixedSampler(
@@ -88,7 +100,7 @@ class AsyncLLMClient:
                 prior_probs=model_sample_probs,
             )
         self.llm_selection = model_selection
-        self.reasoning_efforts = reasoning_efforts
+        self.reasoning_efforts = as_param_list(reasoning_efforts, "reasoning_efforts")
         self.model_sample_probs = model_sample_probs
         self.output_model = output_model
         self.structured_output = output_model is not None
@@ -261,6 +273,7 @@ class AsyncLLMClient:
             max_tokens=self.max_tokens,
             reasoning_efforts=self.reasoning_efforts,
             model_sample_probs=posterior,
+            model_kwargs=self.model_kwargs,
         )
 
     async def query(
@@ -288,6 +301,7 @@ class AsyncLLMClient:
                 max_tokens=self.max_tokens,
                 reasoning_efforts=self.reasoning_efforts,
                 model_sample_probs=self.model_sample_probs,
+                model_kwargs=self.model_kwargs,
             )
         if self.verbose:
             logger.info(f"==> QUERYING: {list(llm_kwargs.values())}")
@@ -365,6 +379,7 @@ class AsyncLLMClient:
             max_tokens=self.max_tokens,
             reasoning_efforts=self.reasoning_efforts,
             model_sample_probs=model_sample_probs,
+            model_kwargs=self.model_kwargs,
         )
 
         # Create model_posteriors dict from model_names and model_sample_probs

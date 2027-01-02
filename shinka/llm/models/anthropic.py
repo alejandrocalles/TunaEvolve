@@ -1,7 +1,7 @@
 import backoff
 import aiolimiter
 import anthropic
-from .pricing import CLAUDE_MODELS
+from .pricing import claude_prices
 from .result import QueryResult
 import logging
 from typing import Optional
@@ -89,8 +89,8 @@ def query_anthropic(
             ],
         }
     )
-    input_cost = CLAUDE_MODELS[model]["input_price"] * response.usage.input_tokens
-    output_cost = CLAUDE_MODELS[model]["output_price"] * response.usage.output_tokens
+    input_cost = claude_prices(model)["input_price"] * response.usage.input_tokens
+    output_cost = claude_prices(model)["output_price"] * response.usage.output_tokens
     result = QueryResult(
         content=content,
         msg=msg,
@@ -166,8 +166,8 @@ async def query_anthropic_async(
             ],
         }
     )
-    input_cost = CLAUDE_MODELS[model]["input_price"] * response.usage.input_tokens
-    output_cost = CLAUDE_MODELS[model]["output_price"] * response.usage.output_tokens
+    input_cost = claude_prices(model)["input_price"] * response.usage.input_tokens
+    output_cost = claude_prices(model)["output_price"] * response.usage.output_tokens
     result = QueryResult(
         content=content,
         msg=msg,
