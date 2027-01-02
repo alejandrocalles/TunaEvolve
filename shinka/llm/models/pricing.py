@@ -275,12 +275,13 @@ def claude_prices(model: str) -> dict:
     return BEDROCK_MODELS["bedrock/" + model]
 
 
-def openai_prices(model: str) -> dict:
-    """The prices of an OpenAI model, also for an Azure deployment (given
-    without its `azure-` prefix)."""
-    if model in OPENAI_MODELS:
-        return OPENAI_MODELS[model]
-    return AZURE_MODELS["azure-" + model]
+def openai_prices(model: str, azure: bool = False) -> dict:
+    """The prices of OpenAI model `model`, or, with `azure`, of the Azure
+    deployment `azure-<model>`: from AZURE_MODELS if listed there, else as
+    the same model on OpenAI."""
+    if azure and "azure-" + model in AZURE_MODELS:
+        return AZURE_MODELS["azure-" + model]
+    return OPENAI_MODELS[model]
 
 
 LOCAL_VLLM_MODELS = {

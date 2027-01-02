@@ -479,5 +479,79 @@ def test_prices_of_bedrock_and_azure_models():
 
     # As the provider modules see them: without the bedrock/ or azure- prefix.
     assert claude_prices("us.anthropic.claude-sonnet-5-5") == claude_prices("claude-sonnet-5-5")
-    assert openai_prices("gpt-4.1")["input_price"] == pytest.approx(2.0e-6)
-    assert openai_prices("gpt-6.2-sol")["input_price"] == pytest.approx(2.0e-6)
+    # The Azure table is only read for Azure deployments...
+    assert openai_prices("gpt-4.1", azure=True)["input_price"] == pytest.approx(2.0e-6)
+    with pytest.raises(KeyError):
+        openai_prices("gpt-4.1")
+    # ...and one not listed there is priced as the OpenAI model.
+    assert openai_prices("gpt-6.2-sol", azure=True) == openai_prices("gpt-6.2-sol")
+
+
+def test_query_prices_azure_deployments_from_the_azure_table(monkeypatch):
+    import shinka.llm.query as query_module
+
+    seen = {}
+
+    def fake_query_openai(client, model, *args, model_posteriors=None, azure=False, **kwargs):
+        seen.update(model=model, azure=azure, kwargs=kwargs)
+        return "result"
+
+    monkeypatch.setattr(query_module, "query_openai", fake_query_openai)
+    monkeypatch.setattr(
+        query_module,
+        "get_client_llm",
+        lambda name, **kw: (object(), name.removeprefix("azure-")),
+    )
+    assert query_module.query("azure-gpt-4.1", "m", "s", temperature=0.5) == "result"
+    assert seen == {"model": "gpt-4.1", "azure": True, "kwargs": {"temperature": 0.5}}
+    query_module.query("gpt-6.2-sol", "m", "s")
+    assert seen["azure"] is False
+
+
+AZURE_REASONING = "azure-gpt-6.2-sol"  # an Azure deployment of an OpenAI reasoning model
+
+
+def test_azure_deployment_of_a_reasoning_model_follows_its_rules():
+    (kwargs,) = one_model(AZURE_REASONING, n=1, temperatures=0.0, reasoning_efforts="high")
+    assert kwargs["temperature"] == 1.0
+    assert kwargs["reasoning"] == {"effort": "high"}
+    # Thinking on is accepted; off isn't, as for gpt-6.2-sol itself.
+    LLMClient(
+        model_names=[AZURE_REASONING],
+        reasoning_efforts="high",
+        model_kwargs={AZURE_REASONING: {"thinking": True}},
+        verbose=False,
+    )
+    with pytest.raises(ValueError, match="'none'"):
+        validate_model_kwargs([AZURE_REASONING], {AZURE_REASONING: {"thinking": False}})
+    # A deployment of a model that accepts effort "none" can turn it off.
+    (kwargs,) = one_model(
+        "azure-gpt-6-luna", n=1, model_kwargs={"azure-gpt-6-luna": {"thinking": False}}
+    )
+    assert kwargs["reasoning"] == {"effort": "none"}
+
+
+def test_old_azure_deployments_keep_their_classification():
+    (kwargs,) = one_model(CHAT, n=1, temperatures=0.3)  # azure-gpt-4.1-mini
+    assert kwargs["temperature"] == 0.3 and "reasoning" not in kwargs
+    (kwargs,) = one_model("azure-o4-mini", n=1, temperatures=0.3, reasoning_efforts="low")
+    assert kwargs["temperature"] == 1.0 and kwargs["reasoning"] == {"effort": "low"}
+
+
+@pytest.mark.parametrize("name, effort", [(GEMINI, "xhigh"), (BUDGET_CLAUDE, "minimal")])
+def test_global_efforts_without_a_thinking_budget_fail_at_start_up(name, effort):
+    with pytest.raises(ValueError, match="no thinking budget"):
+        LLMClient(model_names=[name, CHAT], reasoning_efforts=effort, verbose=False)
+    # Its own efforts, or thinking off, make the global ones irrelevant.
+    LLMClient(
+        model_names=[name, CHAT],
+        reasoning_efforts=effort,
+        model_kwargs={name: {"reasoning_efforts": "low"}},
+        verbose=False,
+    )
+    LLMClient(
+        model_names=[name, CHAT],
+        reasoning_efforts=effort,
+        model_kwargs={name: {"thinking": False}},
+        verbose=False,
+    )

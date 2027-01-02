@@ -308,7 +308,8 @@ The models that write the patches. Each branch draws one (see
 - **API models:** the names listed in
   [`shinka/llm/models/pricing.py`](../../../../shinka/llm/models/pricing.py)
   (Anthropic, OpenAI, Gemini, DeepSeek; `bedrock/...` names; `azure-<name>` for
-  Azure OpenAI). Each needs its key in `.env`. The pricing table is also what
+  Azure OpenAI, which follows the rules and prices of the OpenAI model `<name>`
+  unless it's listed in `AZURE_MODELS`). Each needs its key in `.env`. The pricing table is also what
   API costs are estimated from.
 - **The local model:** `local-<Hugging Face id>`, e.g.
   `local-google/gemma-3-12b-it`, served by the vLLM server that TunaEvolve
@@ -355,7 +356,8 @@ evo_config:
 
 - A key not listed here fails at start-up with a `TypeError`. The values are
   also checked at start-up, when the LLM clients are created: a value of the
-  wrong type or an empty list fails then.
+  wrong type, an empty list, or an effort that a model with a thinking budget
+  or level doesn't accept fails then.
 - For the local model, a reply cut off at `max_tokens` is *incomplete*. It
   uses a patch attempt and isn't stored, so it's never trained on. The prompt
   plus `max_tokens` must also fit within `vllm_config.max_model_len`.
@@ -426,7 +428,8 @@ evo_config:
 
 What each setting sends depends on the provider. A model that can't follow
 its setting fails at start-up. Claude models on Bedrock follow the rules of
-the same model on the Claude API.
+the same model on the Claude API, and an Azure deployment of a model in the
+OpenAI catalog (`azure-gpt-6.2-sol`, ...) those of the OpenAI model.
 
 | Models | `thinking: on` | `thinking: off` |
 |---|---|---|

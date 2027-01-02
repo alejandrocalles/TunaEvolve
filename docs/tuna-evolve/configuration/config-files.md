@@ -35,8 +35,8 @@ of `evo_config`, so that they can be set from the command line.
 |---|---|---|---|---|---|---|
 | `tuna_small_budget.yaml` | `main.py` | 20 | 8 | 4 | `gemini-3-flash-preview`, `local-google/gemma-3-12b-it` | `full`/`diff` at 0.5 each; 10 patch attempts; `gemini-embedding-001`; `async_llm_client_config` |
 | `small_budget.yaml` | `shinka_launch` | 20 | 3 | 1 | `gpt-6.2-sol` | `diff`/`full` at 0.5 each; 10 patch attempts; `text-embedding-3-small` |
-| `medium_budget.yaml` | `shinka_launch` | 100 | 6 (default) | 10 | six API models, UCB selection | `diff`/`full`/`cross` at 0.6/0.3/0.1; 3 attempts; meta-recommendations every 10 programs (`gpt-4.1`) |
-| `large_budget.yaml` | `shinka_launch` | 300 | 6 (default) | 6 | five API models, UCB selection | `diff`/`full`/`cross` at 0.4/0.4/0.2; 3 attempts; meta-recommendations every 10 programs (`gpt-4.1`) |
+| `medium_budget.yaml` | `shinka_launch` | 100 | 6 (default) | 10 | six API models, UCB selection | `diff`/`full`/`cross` at 0.6/0.3/0.1; 3 attempts; meta-recommendations every 10 programs (`gpt-6.2-sol`) |
+| `large_budget.yaml` | `shinka_launch` | 300 | 6 (default) | 6 | five API models, UCB selection | `diff`/`full`/`cross` at 0.4/0.4/0.2; 3 attempts; meta-recommendations every 10 programs (`gpt-6.2-sol`) |
 
 **Only `tuna_small_budget.yaml` works with `main.py`.** The others lack
 `async_llm_client_config`, which `TunaEvolutionRunner` requires. To use their
