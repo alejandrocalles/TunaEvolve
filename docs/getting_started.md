@@ -193,7 +193,7 @@ runner = EvolutionRunner(
 runner.run()
 ```
 
-For detailed configuration options and advanced settings, see the [Configuration Guide](configuration.md).
+For detailed configuration options and advanced settings, see the [Configuration Reference](tuna-evolve/configuration/README.md).
 
 ## Examples
 
@@ -436,7 +436,7 @@ This is particularly useful when:
 3. **Evaluation Script**: Create `evaluate.py` with validation logic
 4. **Variant Config**: Combine settings in `configs/variant/my_variant.yaml`
 
-For detailed configuration options, parameter explanations, and advanced patterns, see the [Configuration Guide](configuration.md).
+For detailed configuration options, parameter explanations, and advanced patterns, see the [Configuration Reference](tuna-evolve/configuration/README.md).
 
 ### Code Evolution Animation
 
@@ -527,7 +527,7 @@ shinka_launch variant=my_variant verbose=true
 ### Getting Help
 
 - Check the [examples](../examples/) directory for reference implementations
-- See the [Configuration Guide](configuration.md) for detailed parameter explanations
+- See the [Configuration Reference](tuna-evolve/configuration/README.md) for detailed parameter explanations
 - Examine the generated experiment logs in the results directory
 
 ## Next Steps
