@@ -9,11 +9,11 @@ from shinka.llm.llm import LLMClient
 from shinka.llm.llm_async import AsyncClientConfig, AsyncLLMClient
 from shinka.llm.query import sample_model_kwargs, validate_model_kwargs
 
-CHAT = "gpt-4.1-mini"  # not a reasoning model: takes temperature as given
-OTHER_CHAT = "gpt-4.1-nano"
-REASONING = "o4-mini"  # OpenAI reasoning model: temperature forced to 1.0
+CHAT = "azure-gpt-4.1-mini"  # not a reasoning model: takes temperature as given
+OTHER_CHAT = "azure-gpt-4o-mini"
+REASONING = "gpt-6.2-sol"  # OpenAI reasoning model: temperature forced to 1.0
 ADAPTIVE_CLAUDE = "claude-opus-4-6"  # no temperature, max_tokens capped
-GEMINI = "gemini-2.5-flash"  # thinking budget from the reasoning effort
+GEMINI = "gemini-2.5-flash-lite"  # thinking budget from the reasoning effort
 
 
 @pytest.fixture(autouse=True)
@@ -211,18 +211,273 @@ def test_hydra_yaml_config():
           model_kwargs:
             {CHAT}:
               temperatures: [0.9, 1]
-            "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0":
+            "bedrock/us.anthropic.claude-sonnet-5-5":
               max_tokens: 8192
         """
     )
     client = LLMClient(
-        model_names=[CHAT, "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0"],
+        model_names=[CHAT, "bedrock/us.anthropic.claude-sonnet-5-5"],
         **cfg.llm_kwargs,
         verbose=False,
     )
     assert client.temperatures == [0.0, 0.5]
     assert client.model_kwargs == {
         CHAT: {"temperatures": [0.9, 1.0]},
-        "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0": {"max_tokens": [8192]},
+        "bedrock/us.anthropic.claude-sonnet-5-5": {"max_tokens": [8192]},
     }
     assert type(client.model_kwargs[CHAT]["temperatures"]) is list
+
+
+# ---- thinking on and off ---------------------------------------------------
+
+OFF_BY_DEFAULT_CLAUDE = "claude-opus-4-6"  # thinks only when asked
+ON_BY_DEFAULT_CLAUDE = "claude-sonnet-5"  # thinks unless told not to
+UP_TO_HIGH_CLAUDE = "claude-opus-5"  # thinking off only at effort <= high
+BETWEEN_TOOLS_CLAUDE = "claude-sonnet-5-5"
+ALWAYS_THINKING_CLAUDE = "claude-opus-5-5"
+BUDGET_CLAUDE = "claude-haiku-4-5"
+NO_REASONING_OAI = "gpt-5.1"
+FLASH_LITE = "gemini-2.5-flash-lite"  # doesn't think by default
+GEMINI_PRO = "gemini-3.1-pro-preview"  # always thinks
+
+
+def one_model(name, n=20, **kwargs):
+    client = LLMClient(model_names=[name], verbose=False, **kwargs)
+    return draw(client, n)
+
+
+def test_off_by_default_claude_thinks_when_given_an_effort():
+    # The bug fix: an effort used to be sent without turning thinking on.
+    (kwargs,) = one_model(OFF_BY_DEFAULT_CLAUDE, n=1, reasoning_efforts="high")
+    assert kwargs["extra_body"] == {
+        "thinking": {"type": "adaptive"},
+        "output_config": {"effort": "high"},
+    }
+    (kwargs,) = one_model(OFF_BY_DEFAULT_CLAUDE, n=1, reasoning_efforts="auto")
+    assert "extra_body" not in kwargs  # "auto": the model's default, no thinking
+
+
+def test_on_by_default_claude_sends_no_thinking_by_default():
+    (kwargs,) = one_model(ON_BY_DEFAULT_CLAUDE, n=1, reasoning_efforts="low")
+    assert kwargs["extra_body"] == {"output_config": {"effort": "low"}}
+
+
+@pytest.mark.parametrize(
+    "name, thinking, expected",
+    [
+        (OFF_BY_DEFAULT_CLAUDE, True, {"type": "adaptive"}),
+        (OFF_BY_DEFAULT_CLAUDE, False, {"type": "disabled"}),
+        (ON_BY_DEFAULT_CLAUDE, "off", {"type": "disabled"}),
+        (BETWEEN_TOOLS_CLAUDE, "off", {"type": "between_tools"}),
+        (ALWAYS_THINKING_CLAUDE, "on", {"type": "adaptive"}),
+    ],
+)
+def test_adaptive_claude_thinking(name, thinking, expected):
+    samples = one_model(name, model_kwargs={name: {"thinking": thinking}})
+    assert all(k["extra_body"]["thinking"] == expected for k in samples)
+    assert all("temperature" not in k for k in samples)
+
+
+def test_claude_that_always_thinks_rejects_thinking_off():
+    with pytest.raises(ValueError, match="always thinks"):
+        LLMClient(
+            model_names=[ALWAYS_THINKING_CLAUDE],
+            model_kwargs={ALWAYS_THINKING_CLAUDE: {"thinking": False}},
+            verbose=False,
+        )
+
+
+@pytest.mark.parametrize("name", [UP_TO_HIGH_CLAUDE, BETWEEN_TOOLS_CLAUDE])
+def test_thinking_off_rejects_high_efforts(name):
+    with pytest.raises(ValueError, match="'high' or lower"):
+        LLMClient(
+            model_names=[name],
+            reasoning_efforts=["high", "max"],
+            model_kwargs={name: {"thinking": False}},
+            verbose=False,
+        )
+    # Fine once the model's own efforts stay at "high" or lower.
+    samples = one_model(
+        name,
+        reasoning_efforts=["high", "max"],
+        model_kwargs={name: {"thinking": False, "reasoning_efforts": ["low", "high"]}},
+    )
+    assert {k["extra_body"]["output_config"]["effort"] for k in samples} <= {"low", "high"}
+
+
+def test_budget_claude_thinking_off_uses_the_temperature(caplog):
+    with caplog.at_level(logging.WARNING, logger="shinka.llm.query"):
+        samples = one_model(
+            BUDGET_CLAUDE,
+            temperatures=0.3,
+            reasoning_efforts="high",
+            model_kwargs={BUDGET_CLAUDE: {"thinking": False, "temperatures": [0.2]}},
+        )
+    assert all("thinking" not in k for k in samples)
+    assert {k["temperature"] for k in samples} == {0.2}
+    assert not caplog.records  # the temperatures are used, not overridden
+
+
+def test_budget_claude_thinking_on():
+    samples = one_model(
+        BUDGET_CLAUDE,
+        max_tokens=16384,
+        model_kwargs={BUDGET_CLAUDE: {"thinking": True, "reasoning_efforts": "medium"}},
+    )
+    assert all(k["thinking"] == {"type": "enabled", "budget_tokens": 4096} for k in samples)
+    assert {k["temperature"] for k in samples} == {1.0}
+    with pytest.raises(ValueError, match="needs a thinking budget"):
+        LLMClient(
+            model_names=[BUDGET_CLAUDE],
+            model_kwargs={BUDGET_CLAUDE: {"thinking": True}},  # effort "auto"
+            verbose=False,
+        )
+
+
+def test_openai_thinking():
+    (kwargs,) = one_model(
+        NO_REASONING_OAI, n=1, model_kwargs={NO_REASONING_OAI: {"thinking": "off"}}
+    )
+    assert kwargs["reasoning"] == {"effort": "none"}
+    with pytest.raises(ValueError, match="'none'"):
+        LLMClient(
+            model_names=[REASONING],
+            model_kwargs={REASONING: {"thinking": "off"}},
+            verbose=False,
+        )
+    with pytest.raises(ValueError, match="may not reason by default"):
+        LLMClient(
+            model_names=[NO_REASONING_OAI],
+            model_kwargs={NO_REASONING_OAI: {"thinking": "on"}},  # effort "auto"
+            verbose=False,
+        )
+
+
+def test_gemini_thinking():
+    (kwargs,) = one_model(GEMINI, n=1, model_kwargs={GEMINI: {"thinking": False}})
+    config = kwargs["extra_body"]["extra_body"]["google"]["thinking_config"]
+    assert config == {"thinking_budget": 0}
+    (kwargs,) = one_model(FLASH_LITE, n=1, model_kwargs={FLASH_LITE: {"thinking": True}})
+    config = kwargs["extra_body"]["extra_body"]["google"]["thinking_config"]
+    assert config["thinking_budget"] == -1
+    with pytest.raises(ValueError, match="always thinks"):
+        LLMClient(
+            model_names=[GEMINI_PRO],
+            model_kwargs={GEMINI_PRO: {"thinking": False}},
+            verbose=False,
+        )
+
+
+def test_thinking_on_models_without_thinking():
+    # Off is already the case for a model that doesn't think...
+    (kwargs,) = one_model(CHAT, n=1, model_kwargs={CHAT: {"thinking": False}})
+    assert "reasoning" not in kwargs
+    # ...but on can't be honoured, and local models get no setting at all.
+    with pytest.raises(ValueError, match="doesn't think"):
+        validate_model_kwargs([CHAT], {CHAT: {"thinking": True}})
+    with pytest.raises(ValueError, match="local vLLM server"):
+        validate_model_kwargs(["local-qwen"], {"local-qwen": {"thinking": False}})
+
+
+@pytest.mark.parametrize("value", ["yes", 1, ["on"]])
+def test_bad_thinking_values_are_rejected(value):
+    with pytest.raises(ValueError, match="thinking must be"):
+        validate_model_kwargs([GEMINI], {GEMINI: {"thinking": value}})
+
+
+def test_thinking_in_hydra_yaml():
+    # Unquoted on/off are YAML booleans; both spellings work.
+    cfg = OmegaConf.create(
+        f"""
+        model_kwargs:
+          {GEMINI}: {{thinking: off}}
+          {NO_REASONING_OAI}: {{thinking: "off"}}
+          {OFF_BY_DEFAULT_CLAUDE}: {{thinking: default}}
+        """
+    )
+    resolved = validate_model_kwargs(
+        [GEMINI, NO_REASONING_OAI, OFF_BY_DEFAULT_CLAUDE], cfg.model_kwargs
+    )
+    assert resolved == {
+        GEMINI: {"thinking": "off"},
+        NO_REASONING_OAI: {"thinking": "off"},
+        OFF_BY_DEFAULT_CLAUDE: {},
+    }
+
+
+# ---- model catalog -----------------------------------------------------------
+
+GEMINI_LEVELS = "gemini-3.8-flash"  # thinking levels: low, medium, high
+GEMINI_LEVELS_XHIGH = "gemini-4-neon"  # thinking levels: low ... xhigh
+DEEPSEEK = "deepseek-flash"
+BEDROCK_SONNET = "bedrock/us.anthropic.claude-sonnet-5-5"
+
+
+def thinking_config(kwargs):
+    return kwargs["extra_body"]["extra_body"]["google"]["thinking_config"]
+
+
+@pytest.mark.parametrize(
+    "name, effort, level",
+    [
+        (GEMINI_LEVELS, "medium", "medium"),
+        (GEMINI_LEVELS, "max", "high"),  # "max": the model's highest level
+        (GEMINI_LEVELS_XHIGH, "max", "xhigh"),
+        (GEMINI_LEVELS_XHIGH, "xhigh", "xhigh"),
+    ],
+)
+def test_gemini_3_and_later_use_thinking_levels(name, effort, level):
+    (kwargs,) = one_model(name, n=1, reasoning_efforts=effort)
+    assert thinking_config(kwargs) == {"thinking_level": level, "include_thoughts": True}
+
+
+def test_gemini_thinking_level_auto_sends_nothing():
+    (kwargs,) = one_model(GEMINI_LEVELS, n=1, reasoning_efforts="auto")
+    assert "extra_body" not in kwargs
+
+
+def test_gemini_thinking_level_rejects_unknown_efforts():
+    # Checked when the client is created, for the global efforts too.
+    with pytest.raises(ValueError, match="not 'minimal'"):
+        LLMClient(model_names=[GEMINI_LEVELS], reasoning_efforts="minimal", verbose=False)
+    with pytest.raises(ValueError, match="not 'xhigh'"):
+        LLMClient(
+            model_names=[GEMINI_LEVELS, CHAT],
+            model_kwargs={GEMINI_LEVELS: {"reasoning_efforts": ["low", "xhigh"]}},
+            verbose=False,
+        )
+
+
+def test_deepseek_thinking_and_effort():
+    (kwargs,) = one_model(DEEPSEEK, n=1, reasoning_efforts="high")
+    assert kwargs["reasoning_effort"] == "high"
+    assert "extra_body" not in kwargs  # thinks by default
+    samples = one_model(
+        DEEPSEEK,
+        temperatures=0.4,
+        model_kwargs={DEEPSEEK: {"thinking": False}},
+    )
+    assert all(k["extra_body"] == {"thinking": {"type": "disabled"}} for k in samples)
+    assert {k["temperature"] for k in samples} == {0.4}
+    (kwargs,) = one_model(DEEPSEEK, n=1, model_kwargs={DEEPSEEK: {"thinking": True}})
+    assert kwargs["extra_body"] == {"thinking": {"type": "enabled"}}
+
+
+def test_bedrock_claude_follows_the_same_rules():
+    samples = one_model(
+        BEDROCK_SONNET,
+        max_tokens=32000,
+        model_kwargs={BEDROCK_SONNET: {"thinking": False}},
+    )
+    assert all(k["extra_body"]["thinking"] == {"type": "between_tools"} for k in samples)
+    assert {k["max_tokens"] for k in samples} == {16384}
+    assert all("temperature" not in k for k in samples)
+
+
+def test_prices_of_bedrock_and_azure_models():
+    from shinka.llm.models.pricing import claude_prices, openai_prices
+
+    # As the provider modules see them: without the bedrock/ or azure- prefix.
+    assert claude_prices("us.anthropic.claude-sonnet-5-5") == claude_prices("claude-sonnet-5-5")
+    assert openai_prices("gpt-4.1")["input_price"] == pytest.approx(2.0e-6)
+    assert openai_prices("gpt-6.2-sol")["input_price"] == pytest.approx(2.0e-6)

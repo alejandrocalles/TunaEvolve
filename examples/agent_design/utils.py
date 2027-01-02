@@ -31,12 +31,14 @@ def backoff_handler(details):
         )
 
 
+# OpenAI prices, Jan 2027. These are all reasoning models, which are queried
+# at temperature 1.0.
 costs_per_token = {
-    "gpt-4.1-nano": {"input": 0.1 / M, "output": 0.4 / M},
-    "gpt-4.1-mini": {"input": 0.4 / M, "output": 1.6 / M},
-    "gpt-4.1": {"input": 2.0 / M, "output": 8.0 / M},
-    "gpt-4o-mini": {"input": 0.15 / M, "output": 0.6 / M},
-    "o4-mini": {"input": 1.1 / M, "output": 4.4 / M},
+    "gpt-5.6-luna": {"input": 0.2 / M, "output": 1.2 / M},
+    "gpt-6-luna": {"input": 0.1 / M, "output": 0.5 / M},
+    "gpt-5.6-terra": {"input": 2.0 / M, "output": 12.0 / M},
+    "gpt-6.1-terra": {"input": 1.0 / M, "output": 5.0 / M},
+    "gpt-6.2-sol": {"input": 2.0 / M, "output": 10.0 / M},
 }
 
 
@@ -99,7 +101,7 @@ def create_call_limited_query_llm(base_query_llm, max_calls=3):
     max_value=20,
     on_backoff=backoff_handler,
 )
-def query_llm(prompt, system, temperature=0.0, model_name="gpt-4.1-nano"):
+def query_llm(prompt, system, temperature=0.0, model_name="gpt-5.6-luna"):
     # client = openai.AzureOpenAI(
     #     api_key=os.getenv("AZURE_OPENAI_API_KEY"),
     #     api_version=os.getenv("AZURE_API_VERSION"),
@@ -114,7 +116,7 @@ def query_llm(prompt, system, temperature=0.0, model_name="gpt-4.1-nano"):
     else:
         messages = [{"role": "user", "content": prompt}]
 
-    if model_name == "o4-mini":
+    if model_name in costs_per_token:  # a reasoning model
         temperature = 1.0
 
     response = client.chat.completions.create(

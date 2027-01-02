@@ -10,6 +10,7 @@ from .models.pricing import (
     DEEPSEEK_MODELS,
     GEMINI_MODELS,
     BEDROCK_MODELS,
+    AZURE_MODELS,
     LOCAL_VLLM_MODELS,
     REASONING_OAI_MODELS,
     REASONING_CLAUDE_MODELS,
@@ -18,6 +19,14 @@ from .models.pricing import (
     REASONING_GEMINI_MODELS,
     REASONING_AZURE_MODELS,
     REASONING_BEDROCK_MODELS,
+    THINKING_OFF_BY_DEFAULT_CLAUDE_MODELS,
+    ALWAYS_THINKING_CLAUDE_MODELS,
+    BETWEEN_TOOLS_CLAUDE_MODELS,
+    THINKING_OFF_UP_TO_HIGH_EFFORT_CLAUDE_MODELS,
+    NO_REASONING_OAI_MODELS,
+    THINKING_OPTIONAL_GEMINI_MODELS,
+    THINKING_OFF_BY_DEFAULT_GEMINI_MODELS,
+    GEMINI_THINKING_LEVELS,
 )
 from .models import (
     query_anthropic,
@@ -64,16 +73,93 @@ TEMPERATURE_ONE_MODELS = set(
 CAPPED_CLAUDE_MODELS = set(
     ADAPTIVE_THINKING_CLAUDE_MODELS + REASONING_CLAUDE_MODELS + REASONING_BEDROCK_MODELS
 )
+# Gemini models that think with a `thinking_budget` (the others take a
+# `thinking_level`, see GEMINI_THINKING_LEVELS).
+BUDGET_GEMINI_MODELS = set(REASONING_GEMINI_MODELS) - set(GEMINI_THINKING_LEVELS)
 # Models whose reasoning effort is turned into a THINKING_TOKENS budget.
-THINKING_BUDGET_MODELS = set(REASONING_GEMINI_MODELS) | (
+THINKING_BUDGET_MODELS = BUDGET_GEMINI_MODELS | (
     set(REASONING_CLAUDE_MODELS + REASONING_BEDROCK_MODELS)
     - set(ADAPTIVE_THINKING_CLAUDE_MODELS)
 )
 # Models that use the reasoning effort at all.
 REASONING_EFFORT_MODELS = (
-    set(REASONING_OAI_MODELS + REASONING_AZURE_MODELS + ADAPTIVE_THINKING_CLAUDE_MODELS)
+    set(
+        REASONING_OAI_MODELS
+        + REASONING_AZURE_MODELS
+        + ADAPTIVE_THINKING_CLAUDE_MODELS
+        + REASONING_DEEPSEEK_MODELS
+    )
+    | set(GEMINI_THINKING_LEVELS)
     | THINKING_BUDGET_MODELS
 )
+
+# Keys of a model's entry in `model_kwargs`: the sampling parameters, and
+# `thinking`, which turns the model's thinking on or off.
+MODEL_KWARGS_KEYS = SAMPLING_PARAMS + ("thinking",)
+
+OAI_REASONING_MODELS = set(REASONING_OAI_MODELS + REASONING_AZURE_MODELS)
+# Claude models that think with a `budget_tokens` budget.
+BUDGET_CLAUDE_MODELS = set(REASONING_CLAUDE_MODELS + REASONING_BEDROCK_MODELS) - set(
+    ADAPTIVE_THINKING_CLAUDE_MODELS
+)
+# Reasoning models that take a sampled temperature when thinking is off.
+TEMPERATURE_WHEN_OFF_MODELS = (
+    BUDGET_CLAUDE_MODELS
+    | set(THINKING_OPTIONAL_GEMINI_MODELS)
+    | set(REASONING_DEEPSEEK_MODELS)
+)
+
+
+def _is_known_non_thinking(name: str) -> bool:
+    """Whether `name` is a catalogued Claude, OpenAI or Gemini model that
+    doesn't think."""
+    if name in TEMPERATURE_ONE_MODELS or name in ADAPTIVE_THINKING_CLAUDE_MODELS:
+        return False
+    return (
+        name in CLAUDE_MODELS
+        or name in OPENAI_MODELS
+        or name in GEMINI_MODELS
+        or name in BEDROCK_MODELS
+        or name in AZURE_MODELS
+        or (name.startswith("azure-") and name.removeprefix("azure-") in OPENAI_MODELS)
+    )
+
+
+def gemini_thinking_level(name: str, r_effort: str) -> Optional[str]:
+    """The `thinking_level` of Gemini model `name` for reasoning effort
+    `r_effort`: None for "auto" (the model's default level), the highest
+    level for "max", else the effort itself, which must be one of the model's
+    levels."""
+    levels = GEMINI_THINKING_LEVELS[name]
+    if r_effort == "auto":
+        return None
+    if r_effort == "max":
+        return levels[-1]
+    if r_effort not in levels:
+        raise ValueError(
+            f"{name} takes reasoning efforts {['auto', 'max'] + levels}, "
+            f"not {r_effort!r}"
+        )
+    return r_effort
+
+
+def as_thinking(value: Any) -> Optional[str]:
+    """Return the `thinking` setting of a model as "on", "off", or None for
+    the model's default.
+
+    Accepts True and False (YAML reads unquoted on and off as booleans),
+    "on", "off", and "default" or None.
+    """
+    if value is None or value == "default":
+        return None
+    if value is True or value == "on":
+        return "on"
+    if value is False or value == "off":
+        return "off"
+    raise ValueError(
+        f"thinking must be true, false, 'on', 'off' or 'default'; got {value!r}"
+    )
+
 
 _PARAM_TYPES = {
     "temperatures": (int, float),
@@ -113,27 +199,34 @@ def _thinking_budget(r_effort: str, max_tokens: int) -> int:
     return t if t < max_tokens else 1024
 
 
+def _gemini_thinking(thinking_config: Dict[str, Any]) -> Dict[str, Any]:
+    """The `extra_body` that sends `thinking_config` to Gemini."""
+    return {"extra_body": {"google": {"thinking_config": thinking_config}}}
+
+
 def validate_model_kwargs(
     model_names: Union[List[str], str],
     model_kwargs: Optional[Mapping[str, Mapping[str, Any]]],
     max_tokens: Union[List[int], int] = 4096,
     reasoning_efforts: Union[List[str], str] = "auto",
-) -> Dict[str, Dict[str, list]]:
+) -> Dict[str, Dict[str, Any]]:
     """Check per-model sampling overrides and return them as plain lists.
 
     `model_kwargs` maps a model name to any of `temperatures`, `max_tokens`
     and `reasoning_efforts`, each a value or a list of values to sample from.
-    A parameter a model does not override falls back to the global one.
+    A parameter a model does not override falls back to the global one. It
+    may also set `thinking` to turn the model's thinking on or off (see
+    `as_thinking`); left out, the model thinks as it does by default.
 
     Raises ValueError for a model not in `model_names`, for an unknown
-    parameter, or for a reasoning effort with no thinking budget on a model
-    that needs one. Logs a warning for each override a model-specific rule
-    will change or ignore.
+    parameter, for a reasoning effort with no thinking budget on a model
+    that needs one, or for a `thinking` setting the model can't follow.
+    Logs a warning for each override a model-specific rule will change or
+    ignore.
     """
-    if not model_kwargs:
-        return {}
     if isinstance(model_names, str):
         model_names = [model_names]
+    model_kwargs = model_kwargs or {}
     if not isinstance(model_kwargs, Mapping):
         raise TypeError(
             "model_kwargs must map model names to their sampling parameters, "
@@ -155,28 +248,111 @@ def validate_model_kwargs(
                 f"model_kwargs[{name!r}] must map parameter names to values, "
                 f"got {type(overrides).__name__}"
             )
-        bad = [k for k in overrides if k not in SAMPLING_PARAMS]
+        bad = [k for k in overrides if k not in MODEL_KWARGS_KEYS]
         if bad:
             raise ValueError(
                 f"model_kwargs[{name!r}] has unknown parameters {bad}; "
-                f"allowed: {list(SAMPLING_PARAMS)}"
+                f"allowed: {list(MODEL_KWARGS_KEYS)}"
             )
-        params = {k: as_param_list(v, k) for k, v in overrides.items()}
+        params: Dict[str, Any] = {
+            k: as_param_list(v, k) for k, v in overrides.items() if k != "thinking"
+        }
+        thinking = as_thinking(overrides.get("thinking"))
+        if thinking is not None:
+            _check_thinking(name, thinking, params, reasoning_efforts)
+            params["thinking"] = thinking
         _warn_about_overrides(name, params, max_tokens, reasoning_efforts)
         resolved[name] = params
+
+    # Gemini models with thinking levels reject other efforts: check the
+    # efforts of each, its own or the global ones.
+    for name in model_names:
+        if name in GEMINI_THINKING_LEVELS:
+            efforts = resolved.get(name, {}).get("reasoning_efforts") or as_param_list(
+                reasoning_efforts, "reasoning_efforts"
+            )
+            for r_effort in efforts:
+                gemini_thinking_level(name, r_effort)
     return resolved
+
+
+def _check_thinking(
+    name: str,
+    thinking: str,
+    params: Dict[str, list],
+    reasoning_efforts: Union[List[str], str],
+) -> None:
+    """Raise ValueError if `name` can't turn its thinking `thinking`."""
+    efforts = params.get("reasoning_efforts") or as_param_list(
+        reasoning_efforts, "reasoning_efforts"
+    )
+
+    def fail(reason: str):
+        raise ValueError(
+            f"model_kwargs[{name!r}]: can't turn thinking {thinking}: {reason}"
+        )
+
+    if name in ADAPTIVE_THINKING_CLAUDE_MODELS:
+        if thinking == "off" and name in ALWAYS_THINKING_CLAUDE_MODELS:
+            fail(f"{name} always thinks; lower its reasoning_efforts instead")
+        if thinking == "off" and name in THINKING_OFF_UP_TO_HIGH_EFFORT_CLAUDE_MODELS:
+            too_high = [e for e in efforts if e in ("xhigh", "max")]
+            if too_high:
+                fail(
+                    f"{name} turns thinking off only at effort 'high' or lower, "
+                    f"and its reasoning_efforts include {too_high}"
+                )
+    elif name in BUDGET_CLAUDE_MODELS:
+        if thinking == "on" and "auto" in efforts:
+            fail(
+                f"{name} needs a thinking budget, and its reasoning_efforts "
+                "include 'auto', which has none; give it efforts from "
+                f"{[e for e in THINKING_TOKENS if e != 'auto']}"
+            )
+    elif name in OAI_REASONING_MODELS:
+        if thinking == "off" and name not in NO_REASONING_OAI_MODELS:
+            fail(
+                f"{name} isn't known to accept reasoning effort 'none' "
+                "(see NO_REASONING_OAI_MODELS in shinka/llm/models/pricing.py); "
+                "a low reasoning_efforts is the closest"
+            )
+        if thinking == "on" and "none" in efforts:
+            fail("its reasoning_efforts include 'none'")
+        if thinking == "on" and name in NO_REASONING_OAI_MODELS and "auto" in efforts:
+            fail(
+                f"{name} may not reason by default, and its reasoning_efforts "
+                "include 'auto'; give it explicit efforts such as 'low' or 'high'"
+            )
+    elif name in REASONING_GEMINI_MODELS:
+        if thinking == "off" and name not in THINKING_OPTIONAL_GEMINI_MODELS:
+            fail(f"{name} always thinks; lower its reasoning_efforts instead")
+    elif name in REASONING_DEEPSEEK_MODELS:
+        pass  # DeepSeek turns thinking on and off per request
+    elif _is_known_non_thinking(name):
+        if thinking == "on":
+            fail(f"{name} doesn't think")
+    else:
+        fail(
+            f"no thinking setting is sent to {name}. For a model of the local "
+            "vLLM server, set it on the server instead "
+            "(default-chat-template-kwargs: {enable_thinking: false}; see "
+            "docs/tuna-evolve/overview.md)"
+        )
 
 
 def _warn_about_overrides(
     name: str,
-    params: Dict[str, list],
+    params: Dict[str, Any],
     max_tokens: Union[List[int], int],
     reasoning_efforts: Union[List[str], str],
 ) -> None:
     """Log a warning for each override of `name` a model rule changes."""
     prefix = f"model_kwargs[{name!r}]"
+    thinking_off = params.get("thinking") == "off"
     temps = params.get("temperatures")
-    if temps is not None:
+    if thinking_off and name in TEMPERATURE_WHEN_OFF_MODELS:
+        pass  # the temperatures are used
+    elif temps is not None:
         if name in ADAPTIVE_THINKING_CLAUDE_MODELS:
             logger.warning(
                 f"{prefix}: temperatures {temps} are ignored, {name} rejects "
@@ -203,8 +379,21 @@ def _warn_about_overrides(
             f"{prefix}: reasoning_efforts {efforts} are ignored, {name} "
             "takes no reasoning effort"
         )
+    elif (
+        efforts is not None
+        and thinking_off
+        and name not in ADAPTIVE_THINKING_CLAUDE_MODELS
+    ):
+        logger.warning(
+            f"{prefix}: reasoning_efforts {efforts} are ignored, thinking is "
+            f"off for {name}"
+        )
 
-    if name in THINKING_BUDGET_MODELS and (efforts is not None or tokens is not None):
+    if (
+        name in THINKING_BUDGET_MODELS
+        and not thinking_off
+        and (efforts is not None or tokens is not None)
+    ):
         if efforts is not None:
             unknown = [e for e in efforts if e not in THINKING_TOKENS]
             if unknown:
@@ -230,7 +419,7 @@ def _warn_about_overrides(
 
 def sample_batch_kwargs(
     num_samples: int,
-    model_names: Union[List[str], str] = "gpt-4o-mini-2024-07-18",
+    model_names: Union[List[str], str] = "gpt-6-luna",
     temperatures: Union[List[float], float] = 0.0,
     max_tokens: Union[List[int], int] = 4096,
     reasoning_efforts: Union[List[str], str] = "",
@@ -275,7 +464,7 @@ def sample_batch_kwargs(
 
 
 def sample_model_kwargs(
-    model_names: Union[List[str], str] = "gpt-4o-mini-2024-07-18",
+    model_names: Union[List[str], str] = "gpt-6-luna",
     temperatures: Union[List[float], float] = 0.0,
     max_tokens: Union[List[int], int] = 4096,
     reasoning_efforts: Union[List[str], str] = "",
@@ -289,8 +478,9 @@ def sample_model_kwargs(
     `model_kwargs[model]` if the model overrides that parameter, else the
     global one. Model-specific rules then apply (fixed temperature of
     reasoning models, max_tokens cap of thinking Claude models, thinking
-    budgets). Run `model_kwargs` through `validate_model_kwargs` first to
-    check it and get warnings about overrides those rules change.
+    budgets). A model's `thinking` in `model_kwargs`, if set, turns its
+    thinking on or off. Run `model_kwargs` through `validate_model_kwargs`
+    first to check it and get warnings about overrides those rules change.
     """
     if isinstance(model_names, str):
         model_names = [model_names]
@@ -319,13 +509,17 @@ def sample_model_kwargs(
     reasoning_efforts = as_param_list(
         overrides.get("reasoning_efforts", reasoning_efforts), "reasoning_efforts"
     )
+    thinking = as_thinking(overrides.get("thinking"))
+    name = kwargs_dict["model_name"]
 
     # perform temperature sampling if list provided
     # set temperature to 1.0 for reasoning models
     # omit it for models that reject sampling parameters
     if kwargs_dict["model_name"] in ADAPTIVE_THINKING_CLAUDE_MODELS:
         pass
-    elif kwargs_dict["model_name"] in TEMPERATURE_ONE_MODELS:
+    elif name in TEMPERATURE_ONE_MODELS and not (
+        thinking == "off" and name in TEMPERATURE_WHEN_OFF_MODELS
+    ):
         kwargs_dict["temperature"] = 1.0
     else:
         kwargs_dict["temperature"] = random.choice(temperatures)
@@ -335,41 +529,68 @@ def sample_model_kwargs(
     if kwargs_dict["model_name"] in (REASONING_OAI_MODELS + REASONING_AZURE_MODELS):
         kwargs_dict["max_output_tokens"] = random.choice(max_tokens)
         r_effort = random.choice(reasoning_efforts)
-        if r_effort != "auto":
+        if thinking == "off":
+            kwargs_dict["reasoning"] = {"effort": "none"}
+        elif r_effort != "auto":
             kwargs_dict["reasoning"] = {"effort": r_effort}
 
     if kwargs_dict["model_name"] in (REASONING_GEMINI_MODELS):
         kwargs_dict["max_tokens"] = random.choice(max_tokens)
         r_effort = random.choice(reasoning_efforts)
-        think_bool = r_effort != "auto"
-        if think_bool:
+        if name in GEMINI_THINKING_LEVELS:
+            level = gemini_thinking_level(name, r_effort)
+            if level is not None:
+                kwargs_dict["extra_body"] = _gemini_thinking(
+                    {"thinking_level": level, "include_thoughts": True}
+                )
+        elif thinking == "off":
+            kwargs_dict["extra_body"] = _gemini_thinking({"thinking_budget": 0})
+        elif r_effort != "auto":
             thinking_tokens = _thinking_budget(r_effort, kwargs_dict["max_tokens"])
-            kwargs_dict["extra_body"] = {
-                "extra_body": {
-                    "google": {
-                        "thinking_config": {
-                            "thinking_budget": thinking_tokens,
-                            "include_thoughts": True,
-                        }
-                    }
-                }
-            }
+            kwargs_dict["extra_body"] = _gemini_thinking(
+                {"thinking_budget": thinking_tokens, "include_thoughts": True}
+            )
+        elif thinking == "on" and name in THINKING_OFF_BY_DEFAULT_GEMINI_MODELS:
+            # -1: the model picks its own budget
+            kwargs_dict["extra_body"] = _gemini_thinking(
+                {"thinking_budget": -1, "include_thoughts": True}
+            )
 
     elif kwargs_dict["model_name"] in ADAPTIVE_THINKING_CLAUDE_MODELS:
-        # Thinking is adaptive (on by default for most of these models);
-        # effort controls its depth. "auto" keeps the model's default effort.
+        # Thinking is adaptive; effort controls its depth and "auto" keeps the
+        # model's default effort. Most of these models think unless told not
+        # to, but THINKING_OFF_BY_DEFAULT_CLAUDE_MODELS think only when sent
+        # `thinking: {type: "adaptive"}`, which a non-auto effort implies.
         kwargs_dict["max_tokens"] = min(random.choice(max_tokens), CLAUDE_THINKING_MAX_TOKENS)
         r_effort = random.choice(reasoning_efforts)
-        if r_effort and r_effort != "auto":
-            # extra_body: the pinned anthropic SDK predates `output_config`.
-            kwargs_dict["extra_body"] = {"output_config": {"effort": r_effort}}
+        has_effort = bool(r_effort) and r_effort != "auto"
+        # extra_body: the pinned anthropic SDK predates `output_config` and
+        # adaptive thinking.
+        extra_body = {}
+        if thinking == "on" or (
+            thinking is None
+            and has_effort
+            and name in THINKING_OFF_BY_DEFAULT_CLAUDE_MODELS
+        ):
+            extra_body["thinking"] = {"type": "adaptive"}
+        elif thinking == "off":
+            off = "between_tools" if name in BETWEEN_TOOLS_CLAUDE_MODELS else "disabled"
+            extra_body["thinking"] = {"type": off}
+        if has_effort:
+            extra_body["output_config"] = {"effort": r_effort}
+        if extra_body:
+            kwargs_dict["extra_body"] = extra_body
 
     elif kwargs_dict["model_name"] in (
         REASONING_CLAUDE_MODELS + REASONING_BEDROCK_MODELS
     ):
         kwargs_dict["max_tokens"] = min(random.choice(max_tokens), CLAUDE_THINKING_MAX_TOKENS)
         r_effort = random.choice(reasoning_efforts)
-        think_bool = r_effort != "auto"
+        if thinking == "on" and r_effort == "auto":
+            raise ValueError(
+                f"thinking on for {name} needs a reasoning effort other than 'auto'"
+            )
+        think_bool = r_effort != "auto" and thinking != "off"
         if think_bool:
             # a budget that does not fit in max_tokens falls back to 1024
             thinking_tokens = _thinking_budget(r_effort, kwargs_dict["max_tokens"])
@@ -391,6 +612,14 @@ def sample_model_kwargs(
         else:
             kwargs_dict["max_output_tokens"] = random.choice(max_tokens)
 
+    if name in REASONING_DEEPSEEK_MODELS:
+        r_effort = random.choice(reasoning_efforts)
+        if thinking is not None:
+            state = "enabled" if thinking == "on" else "disabled"
+            kwargs_dict["extra_body"] = {"thinking": {"type": state}}
+        if r_effort and r_effort != "auto" and thinking != "off":
+            kwargs_dict["reasoning_effort"] = r_effort
+
     return kwargs_dict
 
 
@@ -404,12 +633,13 @@ def query(
     **kwargs,
 ) -> QueryResult:
     """Query the LLM."""
+    is_azure = model_name.startswith("azure-")
     client, model_name = get_client_llm(
         model_name, structured_output=output_model is not None
     )
     if model_name in CLAUDE_MODELS.keys() or "anthropic" in model_name:
         query_fn = query_anthropic
-    elif model_name in OPENAI_MODELS.keys():
+    elif model_name in OPENAI_MODELS.keys() or is_azure:
         query_fn = query_openai
     elif model_name in DEEPSEEK_MODELS.keys():
         query_fn = query_deepseek
@@ -442,12 +672,13 @@ async def query_async(
     **kwargs,
 ) -> QueryResult:
     """Query the LLM."""
+    is_azure = model_name.startswith("azure-")
     client, model_name = get_client_llm(
         model_name, structured_output=output_model is not None, async_client=True
     )
     if model_name in CLAUDE_MODELS.keys() or "anthropic" in model_name:
         query_fn = query_anthropic_async
-    elif model_name in OPENAI_MODELS.keys():
+    elif model_name in OPENAI_MODELS.keys() or is_azure:
         query_fn = query_openai_async
     elif model_name in DEEPSEEK_MODELS.keys():
         query_fn = query_deepseek_async

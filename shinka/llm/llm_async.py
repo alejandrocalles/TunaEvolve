@@ -42,7 +42,7 @@ class AsyncLLMClient:
     def __init__(
         self,
         config: AsyncClientConfig,
-        model_names: Union[List[str], str] = "gpt-4o-2024-05-13",
+        model_names: Union[List[str], str] = "gpt-5.6-sol",
         model_selection: Optional[BanditBase] = None,
         temperatures: Union[float, List[float]] = 0.75,
         max_tokens: Union[int, List[int]] = 4096,
@@ -76,11 +76,14 @@ class AsyncLLMClient:
                 random for each query.
             model_kwargs:
                 Per-model overrides of the three parameters above, e.g.
-                `{"gpt-5": {"reasoning_efforts": ["low", "high"]}}`. Each
+                `{"gpt-6.2-sol": {"reasoning_efforts": ["low", "high"]}}`. Each
                 key must be in `model_names`. Once a model is drawn, each of
                 its parameters is drawn from its override if it has one,
                 else from the global value. The rules above still apply; an
-                override they change is reported with a warning.
+                override they change is reported with a warning. An entry
+                may also set `thinking` (true/false, "on"/"off") to turn the
+                model's thinking on or off; a model that can't follow its
+                setting raises an error here.
         """
         self.temperatures = as_param_list(temperatures, "temperatures")
         self.max_tokens = as_param_list(max_tokens, "max_tokens")

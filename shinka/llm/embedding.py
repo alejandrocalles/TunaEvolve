@@ -25,7 +25,7 @@ AZURE_EMBEDDING_MODELS = [
 ]
 
 GEMINI_EMBEDDING_MODELS = [
-    "gemini-embedding-exp-03-07",
+    # Deprecated: shuts down 2028-05-14 (replacement: gemini-embedding-2).
     "gemini-embedding-001",
     "gemini-embedding-2",
 ]
@@ -39,8 +39,6 @@ OPENAI_EMBEDDING_COSTS = {
 
 # Prices from Google, Dec 2026 (paid tier, text input, per token).
 GEMINI_EMBEDDING_COSTS = {
-    # Experimental model, no longer on Google's pricing page.
-    "gemini-embedding-exp-03-07": 0.0 / M,
     "gemini-embedding-001": 0.15 / M,
     # Text rate; image, audio and video inputs cost more.
     "gemini-embedding-2": 0.20 / M,

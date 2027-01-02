@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 class LLMClient:
     def __init__(
         self,
-        model_names: Union[List[str], str] = "gpt-4o-2024-05-13",
+        model_names: Union[List[str], str] = "gpt-5.6-sol",
         model_selection: Optional[BanditBase] = None,
         temperatures: Union[float, List[float]] = 0.75,
         max_tokens: Union[int, List[int]] = 4096,
@@ -328,7 +328,7 @@ def sample_kwargs_query_fn(
     msg: str,
     system_msg: str,
     msg_history: List[Dict] = [],
-    model_names: Union[List[str], str] = "gpt-4o-2024-05-13",
+    model_names: Union[List[str], str] = "gpt-5.6-sol",
     temperatures: Union[float, List[float]] = 0.75,
     max_tokens: Union[int, List[int]] = 4096,
     reasoning_efforts: Union[str, List[str]] = "high",

@@ -61,8 +61,8 @@ evo_config = EvolutionConfig(
     job_type="local",
     language="python",
     llm_models=[
-        "gemini-2.5-pro",
-        "bedrock/us.anthropic.claude-sonnet-4-20250514-v1:0",
+        "gemini-3.1-pro-preview",
+        "bedrock/us.anthropic.claude-sonnet-5-5",
         "azure-o4-mini",
     ],
     llm_kwargs=dict(temperatures=[0.0, 0.5, 1.0], max_tokens=16384),
