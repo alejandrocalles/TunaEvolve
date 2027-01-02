@@ -3,11 +3,11 @@ import re
 import json
 import time
 import multiprocessing as mp
-from typing import Dict, List, Union, Optional
+from typing import Any, Dict, List, Mapping, Union, Optional
 
 from pydantic import BaseModel
 
-from .query import sample_model_kwargs, query
+from .query import as_param_list, sample_model_kwargs, query, validate_model_kwargs
 from .models import QueryResult
 from .dynamic_sampling import BanditBase, FixedSampler
 
@@ -27,12 +27,24 @@ class LLMClient:
         model_sample_probs: Optional[List[float]] = None,
         output_model: Optional[BaseModel] = None,
         verbose: bool = True,
+        model_kwargs: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ):
-        self.temperatures = temperatures
-        self.max_tokens = max_tokens
+        """Initialize this client.
+
+        `temperatures`, `max_tokens` and `reasoning_efforts` are each a value
+        or a list of values, one of which is drawn for each query.
+        `model_kwargs` maps a model name to its own values of any of these,
+        used instead of the global ones when that model is drawn. See
+        `AsyncLLMClient` for details.
+        """
+        self.temperatures = as_param_list(temperatures, "temperatures")
+        self.max_tokens = as_param_list(max_tokens, "max_tokens")
         if isinstance(model_names, str):
             model_names = [model_names]
         self.model_names = model_names
+        self.model_kwargs = validate_model_kwargs(
+            model_names, model_kwargs, self.max_tokens, reasoning_efforts
+        )
         if not isinstance(model_selection, BanditBase):
             assert model_selection is None
             model_selection = FixedSampler(
@@ -40,7 +52,7 @@ class LLMClient:
                 prior_probs=model_sample_probs,
             )
         self.llm_selection = model_selection
-        self.reasoning_efforts = reasoning_efforts
+        self.reasoning_efforts = as_param_list(reasoning_efforts, "reasoning_efforts")
         self.model_sample_probs = model_sample_probs
         self.output_model = output_model
         self.structured_output = output_model is not None
@@ -172,6 +184,7 @@ class LLMClient:
                             self.output_model,
                             num_samples,
                             self.verbose,
+                            self.model_kwargs,
                         ),
                     )
                 )
@@ -218,6 +231,7 @@ class LLMClient:
             max_tokens=self.max_tokens,
             reasoning_efforts=self.reasoning_efforts,
             model_sample_probs=posterior,
+            model_kwargs=self.model_kwargs,
         )
 
     def query(
@@ -246,6 +260,7 @@ class LLMClient:
                 max_tokens=self.max_tokens,
                 reasoning_efforts=self.reasoning_efforts,
                 model_sample_probs=self.model_sample_probs,
+                model_kwargs=self.model_kwargs,
             )
         if self.verbose:
             logger.info(f"==> QUERYING: {list(llm_kwargs.values())}")
@@ -321,6 +336,7 @@ def sample_kwargs_query_fn(
     output_model: Optional[BaseModel] = None,
     total_samples: int = 1,
     verbose: bool = False,
+    model_kwargs: Optional[Dict[str, Dict[str, list]]] = None,
 ) -> tuple[int, Optional[QueryResult]]:
     kwargs = sample_model_kwargs(
         model_names=model_names,
@@ -328,6 +344,7 @@ def sample_kwargs_query_fn(
         max_tokens=max_tokens,
         reasoning_efforts=reasoning_efforts,
         model_sample_probs=model_sample_probs,
+        model_kwargs=model_kwargs,
     )
 
     # Create model_posteriors dict from model_names and model_sample_probs
