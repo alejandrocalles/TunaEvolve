@@ -7,7 +7,8 @@ step 3. Follow the same interview rules as configure.md: one topic at a time,
 recommend before asking, plain language.
 
 Only Python tasks evaluated locally are covered here. These steps follow the
-task-writing guidelines in [overview.md](./overview.md#guidelines-for-writing-task).
+task-writing guidelines in [overview.md](./overview.md#guidelines-for-writing-tasks).
+Every key of a task file is described in [configuration/task.md](./configuration/task.md).
 
 ## What a task is
 
@@ -211,7 +212,7 @@ Run these yourself and fix any problem before going back to configure.md:
 
 If the task needs to check something at launch, build its system message from
 code, or act on each evaluated program, see the optional
-[task hooks](./overview.md#task-hooks).
+[task hooks](./configuration/task.md#hooks).
 
 Then return to step 3 of [configure.md](./configure.md), and use
 `override /task@_global_: <name>` in the variant file.

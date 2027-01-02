@@ -2,8 +2,10 @@
 
 This file is written for Claude. When a user asks to be walked through it,
 interview them and produce a working configuration for a TunaEvolve run.
-For the meaning of each option, see [overview.md](./overview.md) and
-[../configuration.md](../configuration.md).
+For the meaning of each option, see the
+[configuration reference](./configuration/README.md); for the shipped files
+and how variants work, [config-files.md](./configuration/config-files.md).
+Read the reference page of a setting before explaining it to the user.
 
 ## How to run the interview
 
@@ -22,9 +24,9 @@ For the meaning of each option, see [overview.md](./overview.md) and
 - At the start, ask once whether the user wants explanations along the way or
   a quick setup, and adjust.
 - Don't estimate how long a run will take or what it will cost: this depends
-  on the task. The only estimate allowed is the lower bound from timing the
-  initial program (steps 2 and 4). If it matters, ask the user what budget
-  they have.
+  on the task. The only estimate allowed is the rough evaluation time from
+  timing the initial program (steps 2 and 4). If it matters, ask the user
+  what budget they have.
 - The user can go back to any step; the variant file holds the state.
 
 **Output:** a new file `configs/variant/<name>.yaml` and a launch command.
@@ -57,15 +59,18 @@ Hugging Face token yet."
 
 Ask what they want to evolve:
 
-- **A built-in example:** `linear_codes`, `circle_packing`, `agent_design` or
-  `novelty_generator` (see `configs/task/`). Use it as-is.
+- **A built-in example:** `linear_codes`, `linear_codes_tk`, `circle_packing`
+  or `novelty_generator` (see
+  [config-files.md](./configuration/config-files.md#task-the-problem)). Use it
+  as-is. Don't offer `agent_design`: its example folder isn't in the
+  repository.
 - **Their own problem:** read [new-task.md](./new-task.md), follow it to
   create the task, then come back here.
 
 Then ask whether you may run and time one evaluation of the task's
-`initial.py`; it gives a lower bound for the run time in step 4. Warn first if
-the evaluator calls an LLM (e.g. `novelty_generator`), since that costs API
-credits. This evaluates it exactly as a run does:
+`initial.py`; it gives a rough evaluation time for the run in step 4. Warn
+first if the evaluator calls an LLM (e.g. `novelty_generator`), since that
+costs API credits. This evaluates it exactly as a run does:
 
 ```bash
 dir=<scratch dir>/timing && mkdir -p "$dir/.hydra"
@@ -94,7 +99,9 @@ API models.
   `shinka/llm/models/pricing.py`. Each one needs its key in `.env`.
 - **Embedding model.** Use `gemini-embedding-001` with a Gemini key, or
   `text-embedding-3-small` with an OpenAI key. Supported names are in
-  `shinka/llm/embedding.py`.
+  `shinka/llm/embedding.py`. Without one (`embedding_model: null`),
+  `OPENAI_API_KEY` is still required (see
+  [evolution-config.md](./configuration/evolution/evolution-config.md#embedding_model)).
 - **A model that isn't listed.** If the user wants a newer API or embedding
   model, offer to add it: an entry with its prices in the provider's dict in
   `pricing.py`, or in the provider's list and cost dict in `embedding.py`.
@@ -104,7 +111,11 @@ API models.
   model in `llm_models`**:
   - `max_parallel_queries`: how many queries can run at once;
   - `min_seconds_between_api_requests`: use a low value (e.g. 1) for the local
-    model and a higher one for rate-limited APIs.
+    model and a higher one for rate-limited APIs. Never 0.
+
+  See [async-client-config.md](./configuration/evolution/async-client-config.md).
+  Lists replace the evolution file's lists whole, so set both lists whenever
+  `llm_models` changes.
 
 ## Step 4: Size of the run
 
@@ -116,53 +127,46 @@ Ask how big a run they want. Use the user's own numbers if they have them.
 | Small | 20 | 8 | 2 | 2 |
 | Large | 100+ | 8–16 | 4 | 5 |
 
-Also ask how many evaluations can run at the same time (`max_parallel_jobs`);
-this depends on how much CPU or GPU each evaluation of their task needs.
+Also ask how much the machine can evaluate at once, to set
+`max_parallel_jobs`; this depends on how much CPU or GPU each evaluation of
+their task needs. It bounds the branches generating patches at once and paces
+new generations, but more evaluations than that can overlap (see
+[evolution-config.md](./configuration/evolution/evolution-config.md#max_parallel_jobs)).
 
-If you timed the initial program in step 2, give a lower bound for the time
-spent evaluating:
+If you timed the initial program in step 2, give a rough figure for the time
+spent evaluating, assuming about `max_parallel_jobs` evaluations at once:
 
-`num_generations × ceil(num_branches_per_generation / max_parallel_jobs) × time of one evaluation`
+`num_generations × num_branches_per_generation × time of one evaluation / max_parallel_jobs`
 
-Say clearly that it is a lower bound: it leaves out LLM queries, vLLM
-start-ups and training, and evolved programs can be slower than the initial
-one.
+Say clearly that it is rough: evaluations can overlap more than that, it
+leaves out LLM queries, vLLM start-ups and training, and evolved programs can
+be slower than the initial one.
 
 ### Safeguards for unattended runs
 
 For a run that uses paid APIs or runs unattended on a cluster, suggest the two
-safeguards. Both are off by default, and only `main.py` applies them:
-`shinka_launch` ignores them, with a warning, and doesn't check the run
-fingerprint either.
+safeguards (off by default, applied by `main.py` only). Details are in
+[evolution-config.md](./configuration/evolution/evolution-config.md#run-safety).
 
-- `evo_config.max_api_cost`: a cap on the estimated API cost of the run, in
-  the unit of the pricing table (`shinka/llm/models/pricing.py`, USD). Once it
-  is reached, no new generation starts; the generations already started
-  finish, so the final cost can go a little past the cap. The cost is rebuilt
-  from the database when a run is resumed, so a restart doesn't reset it.
-  Costs are estimates from token counts: keep a margin below the real budget.
-- `evo_config.max_failed_generations`: stop after this many completed
-  generations in a row without a correct program, the sign of a wrong key, an
-  unreachable model or a broken evaluation. Only the generations of the
-  current process count, so a restart after a fix starts afresh.
+- `evo_config.max_api_cost`: a cap, in USD, on the estimated API cost of the
+  run, kept across restarts. The generations already started finish, so the
+  final cost can go a little past it; costs are estimates, so suggest a
+  margin below the real budget.
+- `evo_config.max_failed_generations`: stop after this many generations in a
+  row without a correct program (a wrong key, an unreachable model or a
+  broken evaluation).
 
 A stopped run writes `budget_stop.json` or `breaker_stop.json` to its results
-directory, with the reason, the generations completed and the cost. It
-neither trains nor starts another evolution period.
+directory, and neither trains nor starts another evolution period.
 
 ### Resuming a run
 
 A run without training is resumed by launching it again with the same
-`run_name` (its directory is `results/<exp_name>/<run_name><variant_suffix>`).
-A run with training can't be resumed: its checkpoints would be overwritten
-(see the common errors). Generations left half-finished by the stopped
-process count as finished. A results directory whose database has
-no program yet (the run stopped during generation 0) starts a new run.
-
-The task's `evo_config.run_fingerprint` (see [new-task.md](./new-task.md))
-is stamped into the database: a run is not resumed if it changed, since its
-scores would not be comparable. If the change is intended, set
-`evo_config.allow_fingerprint_mismatch=true`.
+`run_name` (see [run.md](./configuration/run.md#run_name)); a run with
+training can't be resumed. Generations left half-finished count as finished.
+A run whose task fingerprint changed is refused unless
+`evo_config.allow_fingerprint_mismatch=true` (see
+[evolution-config.md](./configuration/evolution/evolution-config.md#run_fingerprint)).
 
 ## Step 5: Training
 
@@ -181,23 +185,19 @@ Ask only:
 
 Set the precision yourself: `bf16: true, fp16: false` on GPUs with compute
 capability 8.0 or newer (Ampere: A100, RTX 30xx and newer), otherwise the
-reverse. Never enable both. Leave the DPO `hyperparameters` at
-their defaults unless the user asks.
+reverse. Never enable both, and always write both: the class defaults to
+`fp16: true` (see [hardware-config.md](./configuration/training/hardware-config.md)).
+Leave the DPO `hyperparameters` at their defaults unless the user asks.
 
 If training may not fit in GPU memory (e.g. a 12B model on a 48 GB GPU), set
 `hardware.gradient_checkpointing: true` and lower `hyperparameters.batch_size`
-(down to 1), raising `gradient_accumulation_steps` to keep the same effective
-batch (`batch_size × gradient_accumulation_steps`). Models with a large
-vocabulary (Gemma: 262K tokens) need memory for the logits of every token of
-the batch, so the batch size matters more for them.
+(down to 1), raising `gradient_accumulation_steps` to keep
+`batch_size × gradient_accumulation_steps` the same. Large vocabularies
+(Gemma: 262K tokens) make the batch size matter more.
 
-With several GPUs, leave `training_config.distributed.strategy: auto`: it
-trains with DDP (one process and a full copy of the model per GPU) with LoRA,
-and with FSDP (the model sharded across the GPUs) for full training or when
-the weights take more than half a GPU in the dtype they are trained in. Set `ddp` or `fsdp` only if the user
-asks or `auto` runs out of memory (DDP needs the whole training state to fit
-on one GPU; FSDP doesn't). `batch_size × gradient_accumulation_steps` stays
-the number of pairs per update, whatever the number of GPUs.
+With several GPUs, leave `training_config.distributed.strategy: auto`, and
+set `ddp` or `fsdp` only if the user asks or `auto` runs out of memory (see
+[distributed-config.md](./configuration/training/distributed-config.md)).
 
 ## Step 6: Inference (vLLM)
 
@@ -206,16 +206,18 @@ Set these from step 1 rather than asking:
 - `tensor_parallel_size`: the number of GPUs (must divide the model's number
   of attention heads). Keep `pipeline_parallel_size: 1` on a single node.
 - `max_model_len`: the maximum context (prompt + reply) vLLM accepts, e.g.
-  `8K` (default) or `16384`. Prompts include the parent program and the
-  inspirations, so large programs need more. It can't exceed the model's own
-  context length, and longer contexts use more GPU memory. If vLLM fails to
-  start with a KV cache memory error, lower it.
+  `8K` (default) or `16384`. Large programs need more; it can't exceed the
+  model's context length, and it should be at least
+  `hyperparameters.max_length` (see
+  [vllm-config.md](./configuration/inference/vllm-config.md#max_model_len)).
+  If vLLM fails to start with a KV cache memory error, lower it.
 - `gpu_memory_utilization`: keep `0.9` unless something else uses the GPU.
   Removing it uses vLLM's default (0.92 in vLLM 0.32).
 - Other `vllm serve` flags go in `extra_args`, by name without the dashes, and
   environment variables of the server in `env` (see
-  [overview.md](./overview.md#2-inference-config)). Only add them if the user
-  asks.
+  [vllm-config.md](./configuration/inference/vllm-config.md#extra_args)). Only
+  add them if the user asks. For models that think (e.g. Qwen3), see
+  [Models that think](./configuration/inference/vllm-config.md#models-that-think).
 - **FlashInfer sampling (optional).** TunaEvolve starts vLLM with
   `VLLM_USE_FLASHINFER_SAMPLER=0`, because FlashInfer's sampling kernel is
   compiled with `nvcc` at startup and the run fails without it. If step 1

@@ -6,7 +6,8 @@ no class. Each page explains what each parameter does, how it interacts with
 the others, and when to change it.
 
 For a guided setup, see [configure.md](../configure.md). For writing a task,
-see [new-task.md](../new-task.md).
+see [new-task.md](../new-task.md). For the files that ship in `configs/`, see
+[config-files.md](./config-files.md).
 
 These pages describe runs launched with `uv run main.py`, which uses
 `TunaEvolutionRunner`. The ShinkaEvolve launcher (`shinka_launch`, with
@@ -118,6 +119,13 @@ gives the current time.
   configurations").
 
 ## The pages
+
+### The files
+
+[config-files.md](./config-files.md) lists the files in `configs/` (the
+entry points, the presets of each group, and the variants) with what each
+one sets and which launcher it works with. It also shows how to write a
+variant of your own.
 
 ### Settings without a class
 

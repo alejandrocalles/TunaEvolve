@@ -33,7 +33,7 @@ The framework supports **parallel evaluation of candidates** locally or on a Slu
 |-------|-------------|-------------------|
 | 🚀 **[Getting Started](docs/getting_started.md)** | Installation, basic usage, and examples | Setup, first evolution run, core concepts |
 | 📓 **[Tutorial Notebook](examples/shinka_tutorial.ipynb)** | Interactive walkthrough of Shinka features | Hands-on examples, configuration, best practices |
-| ⚙️ **[Configuration](docs/configuration.md)** | Comprehensive configuration reference | All config options, optimization settings, advanced features |
+| ⚙️ **[Configuration](docs/tuna-evolve/configuration/README.md)** | Configuration reference, one page per config class | Every parameter, the shipped config files, writing variants |
 | 🎨 **[WebUI](docs/webui.md)** | Interactive visualization and monitoring | Real-time tracking, result analysis, debugging tools | 
 |🕹️ **[Local LLM Support](https://github.com/SakanaAI/ShinkaEvolve/blob/main/docs/support_local_llm.md)**| Instructions for Local LLMs | How to setup local LLMs on your machine|
 
@@ -284,7 +284,7 @@ shinka_launch \
     evo_config.num_generations=20
 ```
 
-For comprehensive configuration options and advanced usage, see the [Configuration Guide](docs/configuration.md).
+For comprehensive configuration options and advanced usage, see the [Configuration Reference](docs/tuna-evolve/configuration/README.md).
 
 
 ## Interactive WebUI 🎨

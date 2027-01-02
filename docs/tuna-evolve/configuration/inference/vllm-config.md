@@ -137,6 +137,9 @@ per node when a model spans several machines. TunaEvolve starts the server
 on one machine, so keep `1`. Multi-node serving needs a Ray cluster set up
 outside TunaEvolve.
 
+For more on both kinds of parallelism, see vLLM's
+[parallelism and scaling guide](https://docs.vllm.ai/en/stable/serving/parallelism_scaling/).
+
 ### `dtype`
 
 | Type | Default | In `configs/` |
@@ -274,15 +277,8 @@ Refused at start-up:
 - the flags TunaEvolve sets itself: `model`, `served-model-name`, `host`,
   `port`, `api-key`, `uds`.
 
-**Models that think** (e.g. Qwen3) write their reasoning in a `<think>`
-block. Without a reasoning parser, it is part of the reply, where it can
-break the parsing of patches, and a warning is logged.
-`reasoning-parser: <name>` returns the reasoning apart from the reply (it is
-stored in `metadata["llm_result"]["thought"]`).
-`default-chat-template-kwargs: {enable_thinking: false}` turns thinking off,
-with the chat templates that read it. With training, DPO trains on the stored
-replies, which then lack the reasoning the model generated. See
-[overview.md](../../overview.md#models-that-think).
+For models that reason before replying, see
+[Models that think](#models-that-think) below.
 
 On the command line, add a flag with `+`:
 `uv run main.py +vllm_config.extra_args.max-num-batched-tokens=8192`.
@@ -325,6 +321,30 @@ model, compiling, and capturing CUDA graphs can take longer, especially the
 first time (downloading, filling the compile caches), or on a slow
 filesystem. Raise it if the run stops with "vLLM server failed to start in
 300s" while `vllm.err` shows normal progress.
+
+## Models that think
+
+Some models (e.g. Qwen3) reason in a `<think>` block before replying.
+Without a reasoning parser, that block is part of the reply, where it can
+break the parsing of patches. A warning is logged when a reply contains
+`<think>`. Two flags of `vllm serve` deal with it:
+
+```yaml
+vllm_config:
+  extra_args:
+    reasoning-parser: qwen3                                # returns the reasoning apart from the reply
+    default-chat-template-kwargs: {enable_thinking: false} # or: turns thinking off by default
+```
+
+With a reasoning parser, the reasoning is stored with the program, in
+`metadata["llm_result"]["thought"]`, and isn't part of the reply.
+`enable_thinking` only works with chat templates that read it.
+
+**Recommendation (untested):** turn thinking off for a model that is
+trained. DPO trains on the stored replies. With a reasoning parser, they lack
+the reasoning the model generated before them. Without one, the reasoning
+makes them longer, so they are more often cut off by `max_model_len` or
+truncated to the training's `max_length`. Neither effect has been measured.
 
 ## Checked at start-up
 
