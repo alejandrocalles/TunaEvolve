@@ -336,7 +336,7 @@ def _check_thinking(
             f"no thinking setting is sent to {name}. For a model of the local "
             "vLLM server, set it on the server instead "
             "(default-chat-template-kwargs: {enable_thinking: false}; see "
-            "docs/tuna-evolve/overview.md)"
+            "docs/tuna-evolve/configuration/inference/vllm-config.md)"
         )
 
 

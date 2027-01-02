@@ -38,7 +38,7 @@ LaTeX `\boxed{...}`.
   reply, its answer and the right answer.
 
 **Each evaluation costs API credits**: with the defaults, 3 runs × 30
-problems × up to 10 queries to `gpt-4.1-nano`. It needs `OPENAI_API_KEY`. The
+problems × up to 10 queries to `gpt-5.6-luna`. It needs `OPENAI_API_KEY`. The
 models the agent can use are those priced in `costs_per_token` in
 `utils.py`.
 

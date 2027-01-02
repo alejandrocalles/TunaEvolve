@@ -334,15 +334,16 @@ Each entry needs a matching entry in both lists of
 | `dict` | `{}` | not set (`tuna_small_budget`); `temperatures` and `max_tokens` in `medium_budget` and `large_budget` |
 
 Sampling parameters, passed to the LLM client as keyword arguments. Each
-branch draws its values once, independently of the model it draws, and keeps
-them for all its attempts. The recognized keys:
+branch draws a model, then that model's values, once, and keeps them for all
+its attempts. The recognized keys:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `temperatures` | `0.75` | a number or a list to draw from. Reasoning models (o-series, thinking Claude and Gemini, DeepSeek R1) get `1.0` instead, and models that reject sampling parameters get none |
+| `temperatures` | `0.75` | a number (int or float) or a list to draw from. Reasoning models (OpenAI reasoning models, Claude Haiku 4.5, Gemini, DeepSeek) get `1.0` instead, and Claude models with adaptive thinking, which reject sampling parameters, get none |
 | `max_tokens` | `4096` | a number or a list: the output limit. Thinking Claude models are capped at 16384 |
-| `reasoning_efforts` | `"auto"` | a string or a list: `auto` (the model's default), `low`, `medium`, `high`, or `max`. It sets the effort of OpenAI reasoning models, and the thinking budget of Claude and Gemini (2048, 4096, 8192 or 16384 tokens). Other models ignore it |
+| `reasoning_efforts` | `"auto"` | a string or a list: `auto` (the model's default) or an effort. OpenAI reasoning models, Claude models with adaptive thinking, and DeepSeek get it as their effort. Claude Haiku 4.5 and Gemini 2.5 Flash-Lite get a thinking budget (`low`, `medium`, `high`, `max`: 2048, 4096, 8192 or 16384 tokens), and Gemini 3 and later a thinking level (see [Per-model values](#per-model-values)). Other models ignore it |
 | `model_sample_probs` | uniform | a list, one probability per model of `llm_models`, summing to 1. Only used when `llm_dynamic_selection` is `null` |
+| `model_kwargs` | none | values for particular models: see [Per-model values](#per-model-values) and [Turning thinking on or off](#turning-thinking-on-or-off) |
 
 ```yaml
 evo_config:
@@ -352,16 +353,100 @@ evo_config:
     model_sample_probs: [0.25, 0.75]
 ```
 
-- A key not listed here fails at start-up with a `TypeError`.
-- Write a single temperature as a float (`1.0`, not `1`) or as a list. A
-  bare integer isn't recognized as a single value, and the run fails with a
-  `TypeError` at the first generation after generation 0.
+- A key not listed here fails at start-up with a `TypeError`. The values are
+  also checked at start-up, when the LLM clients are created: a value of the
+  wrong type or an empty list fails then.
 - For the local model, a reply cut off at `max_tokens` is *incomplete*. It
   uses a patch attempt and isn't stored, so it's never trained on. The prompt
   plus `max_tokens` must also fit within `vllm_config.max_model_len`.
 - For DPO, `temperatures` controls how different the replies of a generation
   are. With a temperature of 0, the local model's branches give near-identical
   replies, and few useful pairs.
+
+#### Per-model values
+
+`temperatures`, `max_tokens` and `reasoning_efforts` apply to every model. To
+give a model its own values, add it under `model_kwargs`. Once a branch has
+drawn a model, each of its parameters is drawn from that model's entry, or
+from the global value if the entry doesn't set it.
+
+```yaml
+evo_config:
+  llm_models:
+    - "deepseek-flash"
+    - "gpt-6.1-terra"
+    - "bedrock/us.anthropic.claude-sonnet-5-5"
+  llm_kwargs:
+    temperatures: [0.0, 0.5, 1.0]  # global values
+    max_tokens: 16384
+    model_kwargs:
+      deepseek-flash:
+        thinking: off              # see below; without thinking it takes a temperature
+        temperatures: [0.2, 0.8]   # drawn from this list instead
+      gpt-6.1-terra:
+        reasoning_efforts: [low, high]
+      "bedrock/us.anthropic.claude-sonnet-5-5":  # quote names with ':' or '/'
+        max_tokens: 8192
+```
+
+- Each key of `model_kwargs` must be a model of the matching list
+  (`llm_models`, `meta_llm_models` or `novelty_llm_models`), and each entry
+  may only set `temperatures`, `max_tokens`, `reasoning_efforts` and
+  `thinking`. Anything else fails at start-up.
+- The rules above still apply: a reasoning model keeps a temperature of 1.0,
+  a thinking Claude model keeps the 16384 cap, and a thinking budget that
+  doesn't fit within `max_tokens` falls back to 1024 tokens. An entry that
+  one of these rules changes or ignores is reported with a warning at
+  start-up.
+- Gemini 3 and later take a thinking level instead of a budget. Their
+  efforts, the global ones included, must be levels the model accepts (see
+  `GEMINI_THINKING_LEVELS` in
+  [`shinka/llm/models/pricing.py`](../../../../shinka/llm/models/pricing.py)),
+  `auto` for its default level, or `max` for its highest. Any other effort
+  fails at start-up.
+
+#### Turning thinking on or off
+
+Without a setting, a model thinks as its provider's default, with
+`reasoning_efforts` deciding how much. `auto` keeps the provider's default,
+so Claude Opus 4.6–4.8 and Sonnet 4.6, which think only when asked, don't
+think with `auto`. To choose for a model, set `thinking` in its
+`model_kwargs` entry: `on`, `off`, or `default`.
+
+```yaml
+evo_config:
+  llm_kwargs:
+    model_kwargs:
+      deepseek-v4-pro:
+        thinking: off               # YAML reads on/off as true/false; both work
+      claude-haiku-4-5:
+        thinking: on
+        reasoning_efforts: medium   # budget-based Claude models need an effort
+```
+
+What each setting sends depends on the provider. A model that can't follow
+its setting fails at start-up. Claude models on Bedrock follow the rules of
+the same model on the Claude API.
+
+| Models | `thinking: on` | `thinking: off` |
+|---|---|---|
+| Claude Opus 4.6–4.8, Sonnet 4.6 | `thinking: {type: adaptive}` | `{type: disabled}` |
+| Claude Opus 5, Sonnet 5, Haiku 5.5 | `{type: adaptive}` | `{type: disabled}` (Opus 5 and Haiku 5.5: efforts up to `high`) |
+| Claude Sonnet 5.5 | `{type: adaptive}` | `{type: between_tools}` (efforts up to `high`) |
+| Claude Opus 5.5, Fable 5 / 5.1 / 5.2 | `{type: adaptive}` | fails: always thinks |
+| Claude Haiku 4.5 | a budget from `reasoning_efforts` (not `auto`) | no thinking; `temperatures` apply |
+| OpenAI models in `NO_REASONING_OAI_MODELS` | `reasoning_efforts` (not `auto` or `none`) | `reasoning.effort: none` |
+| Other OpenAI reasoning models | the model's default | fails |
+| Gemini 2.5 Flash-Lite | a budget from `reasoning_efforts`; `auto` means dynamic thinking | `thinking_budget: 0`; `temperatures` apply |
+| Gemini 3 and later | the model's default | fails: always thinks |
+| DeepSeek (`deepseek-flash`, `deepseek-v4-pro`) | `thinking: {type: enabled}` | `{type: disabled}`; `temperatures` apply |
+| Models that don't think | fails | nothing to do |
+| `local-` models | fails | fails: set `enable_thinking` on the vLLM server instead (see [Models that think](../inference/vllm-config.md#models-that-think)) |
+
+The model lists live in
+[`shinka/llm/models/pricing.py`](../../../../shinka/llm/models/pricing.py).
+If you know another OpenAI model accepts `reasoning.effort: none`, add it to
+`NO_REASONING_OAI_MODELS`.
 
 ### `llm_dynamic_selection`
 
@@ -460,7 +545,7 @@ made within a generation, so this doesn't mix prompts.
 
 | Type | Default | In `configs/` |
 |---|---|---|
-| `list[str] \| None` | `None` | `["gpt-4.1"]` (`medium_budget`, `large_budget`) |
+| `list[str] \| None` | `None` | `["gpt-6.2-sol"]` (`medium_budget`, `large_budget`) |
 
 The models that write the recommendations, with the same names as
 `llm_models`. They are queried through ShinkaEvolve's synchronous client,
@@ -475,6 +560,7 @@ must be the trained model.
 | `dict` | `{}` | `temperatures: [0.0]` |
 
 Sampling parameters of the meta models, with the same keys as `llm_kwargs`.
+The keys of its `model_kwargs` are models of `meta_llm_models`.
 
 ### `meta_max_recommendations`
 
@@ -560,7 +646,8 @@ judgments per branch.
 | `dict` | `{}` | not set |
 
 Sampling parameters of the novelty models, with the same keys as
-`llm_kwargs`.
+`llm_kwargs`. The keys of its `model_kwargs` are models of
+`novelty_llm_models`.
 
 ### `novelty_async_llm_client_config`
 
