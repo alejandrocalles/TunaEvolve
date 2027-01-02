@@ -1,7 +1,23 @@
+# Agent design: evolve an LLM agent scaffold that solves AIME problems (the
+# American Invitational Mathematics Examination, a US high-school math
+# competition whose answers are integers from 0 to 999). See
+# examples/agent_design/README.md.
+#
+# Each evaluation queries an OpenAI model (model_name) on every problem of one
+# year, num_experiment_runs times: it needs OPENAI_API_KEY and costs API
+# credits.
 evaluate_function:
   _target_: examples.agent_design.evaluate.main
   program_path: ???
   results_dir: ???
+  model_name: "gpt-4.1-nano"   # the model the agent queries; must be priced in examples/agent_design/utils.py
+  year: 2024                   # the AIME year whose problems are evaluated (30 problems; 1983-2025 available)
+  num_experiment_runs: 3       # the score is the mean accuracy over these runs
+  max_calls: 10                # the most LLM queries the agent may make per problem
+
+# Also bounds evaluations run locally: the job is stopped at this time limit.
+job_config:
+  time: ${distributed_job_config.time}
 
 distributed_job_config:
   _target_: shinka.launch.SlurmCondaJobConfig
@@ -12,19 +28,45 @@ distributed_job_config:
   eval_program_path: "shinka/eval_hydra.py"
   conda_env: "shinka"
   time: "01:00:00"
-  cpus: 16
-  gpus: 1
+  cpus: 16   # the problems are solved in parallel, one thread per CPU (at most 30)
+  gpus: 0    # the agent only calls an API
   mem: "8G"
 
 evo_config:
-  task_sys_msg: >
-    You are an expert machine learning engineer tasked with designing a new agentic system capable of solving math problems.
+  task_sys_msg: |
+    You are an expert machine learning engineer tasked with designing a new agentic system capable of solving complicated math problems from the AIME competition (American Invitational Mathematics Examination).
 
-    You will be given a program that implements an agent scaffold. Your goal is to design a new agentic system by suggesting improvements to the scaffold.
+    You will be given a program that implements an agent scaffold called `Agent`. For each problem processed in its `forward` function, the agent may make at most ${evaluate_function.max_calls} LLM queries. Your goal is to improve the agentic system by suggesting changes to the scaffold.
 
-    You will be given a set of performance metrics for the program. Your goal is to maximize the `combined_score` of the program.
+    Some potential directions to explore include:
+    1. Chain-of-thought prompting
+    2. Multi-step reasoning and reflection
+    3. Temperature sampling and ensembling of answers (e.g. 0.0, 0.5, 1.0)
+    4. Few-shot example construction
+    5. Different expert prompts (e.g. "You are a skilled mathematician.")
+    6. Tree search methods (e.g. beam search, tree of thoughts)
+    7. Self-verification (e.g. different verifiers scoring solutions)
+
+    It is well known that reasoning models perform especially well on math problems like AIME. Explore different approaches to elicit deep thinking in simple LLM models.
+
+    You will be given a set of performance metrics for the program. Your goal is to maximize the `combined_score` of the program: the average accuracy, in percent, of the agent on the AIME ${evaluate_function.year} problems. You will also be given the `cost` metric, the cost of the LLM queries of a run, and `avg_num_llm_calls`, the average number of queries per problem.
+
+    It is crucial that the solution format of AIME is preserved. The answer is an integer from 0 to 999, given in a LaTeX \boxed{...} command.
+    Be creative and think outside the box.
   language: "python"
+  use_text_feedback: true   # the evaluator shows a problem the agent got wrong in every run
   init_program_path: "examples/agent_design/initial.py"
   job_type: "slurm_conda"
+  # What defines the scores of this task: a run is not resumed under a
+  # different one (see docs/tuna-evolve/configuration/evolution/evolution-config.md).
+  run_fingerprint:
+    task: "agent_design"
+    objective: "maximize the mean accuracy (percent) of the agent on the AIME problems of one year"
+    model_name: ${evaluate_function.model_name}
+    year: ${evaluate_function.year}
+    num_experiment_runs: ${evaluate_function.num_experiment_runs}
+    max_calls: ${evaluate_function.max_calls}
+    # the time limit of an evaluation job (null: none)
+    evaluation_time_limit: ${oc.select:job_config.time,null}
 
 exp_name: "shinka_agent_design"

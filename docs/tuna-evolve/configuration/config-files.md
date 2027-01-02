@@ -63,7 +63,7 @@ All three use 4 archive inspirations and 2 top-k inspirations. See
 | `linear_codes_tk.yaml` | `examples/linear_codes_tk/` | the same problem with a toolkit of operations. Uses all three hooks, text feedback and a `run_fingerprint` |
 | `circle_packing.yaml` | `examples/circle_packing/` | packing 26 circles in a unit square. No `run_fingerprint` |
 | `novelty_generator.yaml` | `examples/novelty_generator/` | novel text art, scored by an LLM judge (Claude Sonnet on Bedrock): each evaluation costs API credits. No `run_fingerprint` |
-| `agent_design.yaml` | `examples/agent_design/` | **the folder isn't in the repository**, so evaluations fail. Kept from ShinkaEvolve |
+| `agent_design.yaml` | `examples/agent_design/` | an LLM agent scaffold that solves AIME problems (a US high-school math competition) with `gpt-4.1-nano`, at most 10 queries per problem. Each evaluation costs API credits and needs `OPENAI_API_KEY`. Uses text feedback and a `run_fingerprint` |
 
 Each task sets `exp_name`, a `distributed_job_config`
 (`SlurmCondaJobConfig`, with `eval_program_path: shinka/eval_hydra.py`), and
@@ -103,7 +103,7 @@ See [jobs/job-config.md](./jobs/job-config.md).
 | `linear_codes_tk_example` | `shinka_launch` | `island_small` | `small_budget` | `linear_codes_tk` |
 | `circle_packing_example` | `shinka_launch` | `island_large` | `large_budget` | `circle_packing` |
 | `novelty_generator_example` | `shinka_launch` | `island_medium` | `medium_budget` | `novelty_generator` |
-| `agent_design_example` | `shinka_launch` | `island_small` | `small_budget` | `agent_design` (missing example folder), with `llm_models: ["azure-gpt-4.1-mini"]` |
+| `agent_design_example` | `shinka_launch` | `island_small` | `small_budget` | `agent_design`, with `llm_models: ["azure-gpt-4.1-mini"]` |
 | `default` | either | the entry point's defaults | the entry point's defaults | the entry point's defaults |
 
 All use the `local` cluster and set `variant_suffix` (`_example`, or

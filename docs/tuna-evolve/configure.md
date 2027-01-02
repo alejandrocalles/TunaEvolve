@@ -59,18 +59,19 @@ Hugging Face token yet."
 
 Ask what they want to evolve:
 
-- **A built-in example:** `linear_codes`, `linear_codes_tk`, `circle_packing`
-  or `novelty_generator` (see
+- **A built-in example:** `linear_codes`, `linear_codes_tk`, `circle_packing`,
+  `novelty_generator` or `agent_design` (see
   [config-files.md](./configuration/config-files.md#task-the-problem)). Use it
-  as-is. Don't offer `agent_design`: its example folder isn't in the
-  repository.
+  as-is. `novelty_generator` and `agent_design` call an LLM in every
+  evaluation: mention the API cost, and check the key they need
+  (`agent_design`: `OPENAI_API_KEY`).
 - **Their own problem:** read [new-task.md](./new-task.md), follow it to
   create the task, then come back here.
 
 Then ask whether you may run and time one evaluation of the task's
 `initial.py`; it gives a rough evaluation time for the run in step 4. Warn
-first if the evaluator calls an LLM (e.g. `novelty_generator`), since that
-costs API credits. This evaluates it exactly as a run does:
+first if the evaluator calls an LLM (`novelty_generator`, `agent_design`),
+since that costs API credits. This evaluates it exactly as a run does:
 
 ```bash
 dir=<scratch dir>/timing && mkdir -p "$dir/.hydra"
