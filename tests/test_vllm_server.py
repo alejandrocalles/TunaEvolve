@@ -156,29 +156,63 @@ def test_env_of_config_takes_precedence(tmp_path, monkeypatch):
     assert call["env"]["SOME_SETTING"] == "config"
 
 
-def test_env_cannot_set_the_api_key():
-    with pytest.raises(ValueError, match="api_key"):
-        VLLMConfig(env={"VLLM_API_KEY": "secret"})
+@pytest.mark.parametrize("name", ["VLLM_API_KEY", "MY_VLLM_KEY"])
+def test_env_cannot_set_the_api_key(name):
+    with pytest.raises(ValueError, match="API key in the configuration"):
+        VLLMConfig(api_key_env_name="MY_VLLM_KEY", env={name: "secret"})
 
 
-def test_api_key_is_passed_in_the_environment(tmp_path, monkeypatch, caplog):
-    monkeypatch.delenv("VLLM_API_KEY", raising=False)
-    caplog.set_level("INFO")
-    call = start_command(tmp_path, monkeypatch, VLLMConfig(api_key="secret", env={"HF_TOKEN": "hidden"}))
-    assert call["env"]["VLLM_API_KEY"] == "secret"
-    assert "secret" not in " ".join(call["command"])
-    assert "secret" not in caplog.text and "hidden" not in caplog.text
-    assert call["server"].api_key == "secret"
+def test_the_api_key_is_not_a_setting():
+    with pytest.raises(TypeError):
+        VLLMConfig(api_key="secret")
 
 
-def test_api_key_from_the_environment(tmp_path, monkeypatch):
+def test_api_key_from_the_environment(tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("VLLM_API_KEY", "from-env")
-    assert VLLMServer("some/model", None, VLLMConfig()).api_key == "from-env"
+    caplog.set_level("INFO")
+    call = start_command(tmp_path, monkeypatch, VLLMConfig())
+    assert call["env"]["VLLM_API_KEY"] == "from-env"
+    assert call["server"].api_key == "from-env"
+    assert "from-env" not in " ".join(call["command"]) and "from-env" not in caplog.text
 
 
-def test_no_api_key_by_default(monkeypatch):
-    monkeypatch.delenv("VLLM_API_KEY", raising=False)
-    assert VLLMServer("some/model", None, VLLMConfig()).api_key is None
+def test_api_key_from_another_environment_variable(tmp_path, monkeypatch):
+    monkeypatch.setenv("MY_VLLM_KEY", "mine")
+    # vLLM reads VLLM_API_KEY: the server must require the key the clients send
+    monkeypatch.setenv("VLLM_API_KEY", "other")
+    call = start_command(tmp_path, monkeypatch, VLLMConfig(api_key_env_name="MY_VLLM_KEY"))
+    assert call["env"]["VLLM_API_KEY"] == "mine"
+    assert call["server"].api_key == "mine"
+
+
+def test_no_api_key_when_its_variable_is_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv("MY_VLLM_KEY", raising=False)
+    monkeypatch.setenv("VLLM_API_KEY", "other")
+    call = start_command(tmp_path, monkeypatch, VLLMConfig(api_key_env_name="MY_VLLM_KEY"))
+    assert call["server"].api_key is None
+    assert "VLLM_API_KEY" not in call["env"]
+
+
+def test_logged_command_shows_the_values_of_the_configuration_only(tmp_path, monkeypatch, caplog):
+    monkeypatch.setenv("SHELL_SECRET", "hidden")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.delenv("VLLM_USE_FLASHINFER_SAMPLER", raising=False)
+    caplog.set_level("INFO")
+    start_command(tmp_path, monkeypatch, VLLMConfig(
+        env={"SOME_SETTING": "config"}, env_values_to_log=["CUDA_VISIBLE_DEVICES"],
+    ))
+    [line] = [record.getMessage() for record in caplog.records if "Starting vLLM server" in record.getMessage()]
+    # the defaults and the configuration, with their values
+    assert "VLLM_USE_FLASHINFER_SAMPLER=0" in line and "SOME_SETTING=config" in line
+    # the environment TunaEvolve runs in: by name, unless its value may be logged
+    assert " SHELL_SECRET " in line and "hidden" not in line
+    assert "CUDA_VISIBLE_DEVICES=0,1" in line
+
+
+@pytest.mark.parametrize("name", ["VLLM_API_KEY", "MY_VLLM_KEY"])
+def test_the_api_key_is_never_logged(name):
+    with pytest.raises(ValueError, match="API key"):
+        VLLMConfig(api_key_env_name="MY_VLLM_KEY", env_values_to_log=[name])
 
 
 # ==============================================================================

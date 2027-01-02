@@ -91,3 +91,25 @@ TunaEvolve doesn't offer a separate installation for each CUDA version:
 If your driver supports CUDA 12 but you still get CUDA errors, update the driver
 as described above, and please report the problem with the output of
 `uv run tuna_doctor`.
+
+## A damaged database
+
+If a run's database (`evolution_db.sqlite` in its output folder) is damaged,
+e.g. `database disk image is malformed`, or was opened from another machine
+while the run wrote it, restore it from its newest snapshot, if the run takes
+them (`db_config.snapshot_interval_minutes`, see
+[configure.md](./configure.md)):
+
+1. Stop the run, and make sure no process uses the database.
+2. Keep the damaged files aside: rename `evolution_db.sqlite`,
+   `evolution_db.sqlite-wal` and `evolution_db.sqlite-shm`.
+3. Copy the newest snapshot, `snapshots/evolution_db.<time>.sqlite`, to
+   `evolution_db.sqlite`. Don't move it: the snapshots must stay as they are.
+4. Resume the run by launching it again with the same `run_name` (a run with
+   training can't be resumed: see [configure.md](./configure.md)).
+
+The programs evaluated after the snapshot was taken (its time is in its name,
+in UTC) are lost from the database. The resumed run starts again from the
+generation after the newest one in the snapshot, and writes over the folders
+of the lost programs (`gen_<g>_branch_<b>/`): copy them aside first if you
+need them.

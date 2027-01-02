@@ -184,11 +184,59 @@ starts, so a running run would evaluate its next programs with the new code,
 and its launch record would describe the old one. Use a separate clone or git
 worktree to work on the code during a run.
 
+Never put secrets (API keys, tokens, passwords) in a configuration file or
+on the command line: the configuration is printed, logged and saved with each
+launch, as it is. Secrets go in `.env` at the repository root, which is
+loaded at launch and passed on to the vLLM server. The key of the vLLM server
+itself is read from the variable named by `vllm_config.api_key_env_name`
+(`VLLM_API_KEY` by default).
+
+Keep the output folders of runs out of the repository and of the tasks'
+folders, or in folders git ignores (the default `results/` is): a launch
+skips the folders of other runs when it records the code, with a warning.
+
 Suggest `evo_config.copy_source_code=true` if the user wants a copy of the
 code with each launch (about 6 MB: `shinka/`, `configs/`, `main.py`,
 `pyproject.toml`, `uv.lock` and the task's folders), e.g. because the
 repository may be deleted or rewritten before the results are analysed. It is
 off by default; without git, the code is always copied.
+
+### Following a run from another machine
+
+A run's database (`evolution_db.sqlite`) can be read safely only on the
+machine that runs it: SQLite can't share it across machines, even on a shared
+file system. To follow the run from elsewhere, e.g. a cluster's login node,
+the runner can copy it at intervals into snapshots, which
+`tuna_status` and `tuna_export` read from any machine that sees the output
+folder. They are off by default.
+
+Suggest them when the run goes on Bolt, or on any other platform where the
+user will check on it from a machine other than the one it runs on, or will
+analyse it while it runs: `db_config.snapshot_interval_minutes=10`. Also:
+
+- `db_config.snapshot_keep` (3): the number of snapshots kept. Each one is a
+  full copy of the database, embeddings included, so the run uses that many
+  times its size on disk; the log gives the size and time of each snapshot.
+- `db_config.snapshot_dir`: where they go, `<output_dir>/snapshots/` by
+  default; a relative path is relative to the output folder. It must be the
+  run's own folder: older snapshots in it are deleted.
+
+A snapshot is also taken at the end of each evolution period and when the run
+stops, early or not. Then, with the run's output folder:
+
+```bash
+uv run tuna_status <output_dir>              # its state: progress, best program, cost, models...
+uv run tuna_status <output_dir> --watch 60   # again every minute; --json for scripts
+uv run tuna_export <output_dir> -o programs.jsonl   # one JSON object per program
+uv run tuna_export <output_dir> --improvements      # only the programs that improved the best score
+```
+
+`tuna_export --with-code` adds the code of each program. `--db <path>` reads
+another database than the newest snapshot, e.g. that of a stopped run. Never
+use it on the live database of a running run from another machine, nor open
+that database there in any other way (the web UI, `sqlite3`,
+`load_programs_to_df`): use a snapshot. See "The output folder" in
+[overview.md](./overview.md) for what the commands show.
 
 ## Step 5: Training
 
@@ -319,7 +367,9 @@ on the command line (`variant@_global_=...`, `inference@_global_=...`); plain
 `variant=...` fails. Results go to `results/<exp_name>/<timestamp>_<name>/`; vLLM logs go
 to `vllm_logs/` inside it, in a folder per evolution period with training
 (`vllm_logs/period_0/`, ...). Progress can be watched with
-`uv run shinka_visualize` (see [../webui.md](../webui.md)).
+`uv run shinka_visualize` (see [../webui.md](../webui.md)) on the machine that
+runs it, or with `uv run tuna_status` from another one (see "Following a run
+from another machine" above).
 
 ## Common errors
 
@@ -335,6 +385,7 @@ to `vllm_logs/` inside it, in a folder per evolution period with training
 | `preference pairs are not trained on` or `have replies cut short` | Their prompt and reply are longer than `max_length`: raise it to the longest pair the warning reports. |
 | `Resuming training is not supported` | `base_output_dir` already has checkpoints; use a new run name. |
 | `was started with a different run fingerprint` | The resumed run's task, objective or evaluation budget changed (the message lists what). Use a new results directory, or set `evo_config.allow_fingerprint_mismatch=true` if the change is intended. |
+| `tuna_status` or `tuna_export` says `No database snapshot in ...` | The run doesn't take snapshots: set `db_config.snapshot_interval_minutes` at its next launch (a resumed run takes them from then on). On the machine that runs it, or once it has stopped, `tuna_export --db <output_dir>/evolution_db.sqlite` reads the database itself. |
 | The run ends early with `budget_stop.json` or `breaker_stop.json` in its directory | `max_api_cost` was reached, or `max_failed_generations` generations in a row had no correct program: the file says which. For the breaker, check the API keys, the models and the evaluation. |
 | `Found the logs of ... training period(s)` | `log_dir` already has the training logs of another run; use a new run name. |
 | `KeyError: 'GEMINI_API_KEY'` (or similar) | Key missing from `.env`. |

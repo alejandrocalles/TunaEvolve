@@ -18,6 +18,7 @@ import asyncio
 import math
 from shinka.launch import JobScheduler, JobConfig, ProcessWithLogging
 from shinka.database import ProgramDatabase, DatabaseConfig, Program
+from shinka.database.snapshots import DatabaseSnapshots
 from shinka.database.evaluation import (
     EVALUATION_METADATA_KEY,
     EvaluationOutcome,
@@ -756,6 +757,8 @@ class EvolutionRunner:
         self.db = ProgramDatabase(
             config=db_config, embedding_model=embedding_model_to_use
         )
+        # Copies of the database for `tuna_status` and `tuna_export`
+        self.snapshots = DatabaseSnapshots.from_config(db_config, self.results_dir)
         self.scheduler = JobScheduler(
             job_type=evo_config.job_type,
             config=job_config,  # type: ignore
@@ -941,6 +944,8 @@ class EvolutionRunner:
                             f"{self.completed_generations}/{target_gens}"
                         )
 
+                self.snapshots.start_if_due()
+
                 # Check if we've completed all generations
                 if self.completed_generations >= target_gens:
                     logger.info("All generations completed, exiting...")
@@ -971,6 +976,8 @@ class EvolutionRunner:
         end_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         logger.info(f"Evolution run ended at {end_time}")
         logger.info("=" * 80)
+
+        self.snapshots.take_final()
 
     def generate_initial_program(self):
         """Generate initial program with LLM, with retries."""
@@ -1986,6 +1993,8 @@ class TunaEvolutionRunner:
         self.db = ProgramDatabase(
             config=db_config, embedding_model=embedding_model_to_use
         )
+        # Copies of the database for `tuna_status` and `tuna_export`
+        self.snapshots = DatabaseSnapshots.from_config(db_config, self.results_dir)
         self.scheduler = JobScheduler(
             job_type=evo_config.job_type,
             config=job_config,  # type: ignore
@@ -2385,6 +2394,9 @@ class TunaEvolutionRunner:
                         f"{self.completed_generations}/{target_gens}"
                     )
 
+                # In a worker thread: the loop goes on meanwhile
+                self.snapshots.start_if_due()
+
                 # Check if we've completed all generations
                 if self.completed_generations >= target_gens:
                     break
@@ -2441,9 +2453,7 @@ class TunaEvolutionRunner:
                 f"{self.completed_generations}/{self.evo_config.num_generations} generations: "
                 f"see {STOP_FILES[self.stop_reason]} in {self.results_dir}"
             )
-            return None
-
-        if self.completed_generations == self.evo_config.num_generations:
+        elif self.completed_generations == self.evo_config.num_generations:
             # Perform final meta summary for any remaining unprocessed programs
             best_program = self.db.get_best_program()
             self.meta_summarizer.perform_final_summary(str(self.results_dir), best_program)
@@ -2458,6 +2468,9 @@ class TunaEvolutionRunner:
             logger.info(f"Evolution run ended at {end_time}")
             logger.info("=" * 80)
 
+        # The last snapshot of the run, of an early stop, or of this evolution
+        # period (the launcher calls `run` once per period)
+        await asyncio.to_thread(self.snapshots.take_final)
         return None
 
     async def generate_initial_program(self):

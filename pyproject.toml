@@ -80,6 +80,8 @@ explicit = true
 
 [project.scripts]
 tuna_doctor = "shinka.utils.cuda_env:main"
+tuna_status = "shinka.cli.status:main"
+tuna_export = "shinka.cli.export:main"
 
 [tool.setuptools]
 script-files = ["shinka/shinka_launch", "shinka/shinka_visualize"]

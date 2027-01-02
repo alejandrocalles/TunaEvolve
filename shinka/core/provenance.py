@@ -16,6 +16,13 @@ where `NNN` is the index of the launch. Nothing is ever rewritten:
 The programs of a launch are those from its `first_generation` on, up to the
 `first_generation` of the next launch.
 
+The configuration is saved as it is: secrets belong in the environment (e.g.
+`.env`), never in a configuration file.
+
+The folders of other runs (those with a `.hydra` folder, which Hydra creates
+in each output folder) are never taken for code, even inside the repository or
+a task's folder: they are skipped, with a warning.
+
 The record is best-effort: `record_launch` logs a failure and never raises.
 """
 
@@ -67,7 +74,9 @@ PACKAGES = (
     "openai", "anthropic", "google-genai", "numpy", "galois",
 )
 
-REDACTED = "<redacted>"
+# The folder Hydra creates in the output folder of each run: a folder that has
+# one holds the outputs of a run, not code
+HYDRA_DIR = ".hydra"
 
 GIT_TIMEOUT_SECONDS = 60
 
@@ -149,7 +158,7 @@ def _record_launch(
     config_path = None
     if run_config is not None:
         config_path = launch_dir / CONFIG_FILE
-        config_path.write_text(yaml.safe_dump(redact(run_config), sort_keys=False), encoding="utf-8")
+        config_path.write_text(yaml.safe_dump(run_config, sort_keys=False), encoding="utf-8")
 
     task_paths = find_task_paths(init_program_path, eval_program_path, run_config)
     external = [(path, recursive) for path, recursive in task_paths if not _is_within(path, root)]
@@ -256,12 +265,42 @@ def git_state(root: Path, excluded: Iterable[Path] = ()) -> Optional[Tuple[str, 
     if commit is None or patch is None or untracked is None:
         return None
     excluded = [Path(path).resolve() for path in excluded]
-    untracked_files = sorted(
-        name
-        for name in (os.fsdecode(entry) for entry in untracked.split(b"\0") if entry)
-        if (root / name).is_file() and not any(_is_within((root / name).resolve(), path) for path in excluded)
+    is_run_folder: Dict[Path, bool] = {}
+    run_folders = set()
+    untracked_files = []
+    for name in (os.fsdecode(entry) for entry in untracked.split(b"\0") if entry):
+        path = root / name
+        if not path.is_file() or any(_is_within(path.resolve(), folder) for folder in excluded):
+            continue
+        run_folder = _run_folder_of(path, root, is_run_folder)
+        if run_folder is not None:
+            run_folders.add(run_folder)
+            continue
+        untracked_files.append(name)
+    for folder in sorted(run_folders):
+        _warn_run_folder(folder)
+    return commit.decode().strip(), patch, sorted(untracked_files)
+
+
+def _run_folder_of(path: Path, top: Path, is_run_folder: Dict[Path, bool]) -> Optional[Path]:
+    """The folder below `top` that holds `path` and the outputs of a run (it
+    has a `.hydra` folder), if any. `is_run_folder` caches the folders seen."""
+    for folder in path.parents:
+        if not _is_within(folder, top) or folder == top:
+            return None
+        if folder not in is_run_folder:
+            is_run_folder[folder] = (folder / HYDRA_DIR).is_dir()
+        if is_run_folder[folder]:
+            return folder
+    return None
+
+
+def _warn_run_folder(folder: Path) -> None:
+    logger.warning(
+        f"Skipping {folder} in the launch record: it holds the outputs of a run (it has a {HYDRA_DIR} "
+        "folder), not code. Keep the outputs of runs out of the repository and of the tasks' folders, "
+        "or add them to .gitignore"
     )
-    return commit.decode().strip(), patch, untracked_files
 
 
 def find_task_paths(
@@ -336,14 +375,19 @@ def source_files(root: Path, task_paths: Iterable[Tuple[Path, bool]], excluded: 
 
 def _walk(folder: Path, excluded: List[Path]) -> Iterator[Path]:
     """The files in `folder` and its subfolders, without caches, compiled
-    files and anything in `excluded`."""
+    files, anything in `excluded` and the folders of runs (see `HYDRA_DIR`)."""
     for current, dirs, names in os.walk(folder):
         current_path = Path(current)
-        dirs[:] = sorted(
-            name for name in dirs
-            if name not in SKIPPED_DIR_NAMES
-            and not any(_is_within((current_path / name).resolve(), path) for path in excluded)
-        )
+        kept = []
+        for name in sorted(dirs):
+            path = current_path / name
+            if name in SKIPPED_DIR_NAMES or any(_is_within(path.resolve(), other) for other in excluded):
+                continue
+            if (path / HYDRA_DIR).is_dir():
+                _warn_run_folder(path)
+                continue
+            kept.append(name)
+        dirs[:] = kept
         for name in sorted(names):
             path = current_path / name
             if name.endswith(SKIPPED_SUFFIXES) or not path.is_file():
@@ -416,18 +460,6 @@ def environment_hash() -> str:
         for dist in importlib.metadata.distributions()
     })
     return hashlib.sha256("\n".join(installed).encode()).hexdigest()
-
-
-def redact(value: Any) -> Any:
-    """`value` with the value of every `api_key` (or `*_api_key`) key replaced."""
-    if isinstance(value, Mapping):
-        return {
-            key: REDACTED if str(key).lower().endswith("api_key") and item is not None else redact(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, (list, tuple)):
-        return [redact(item) for item in value]
-    return value
 
 
 def _to_plain(value: Any) -> Any:

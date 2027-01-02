@@ -34,6 +34,7 @@ from shinka.core.runner import (
     program_dirname,
 )
 from shinka.database import DatabaseConfig, Program, ProgramDatabase
+from shinka.database.snapshots import DatabaseSnapshots
 from shinka.llm.models.result import QueryResult
 
 CODE = "def f():\n    return 1\n"
@@ -81,6 +82,7 @@ def make_runner(tmp_path, num_islands=1, **evo_config):
     runner.stop_reason = None
     runner.semaphore = ReadableSemaphore(runner.evo_config.max_parallel_jobs)
     runner.embedding = None
+    runner.snapshots = DatabaseSnapshots.from_config(runner.db.config, tmp_path)
     return runner
 
 

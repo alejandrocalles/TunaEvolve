@@ -13,3 +13,10 @@ db_config:
   island_elitism: true
   parent_selection_strategy: "weighted"
   parent_selection_lambda: 10.0
+
+  # Snapshots of the database, for `tuna_status` and `tuna_export`; off by
+  # default (see docs/tuna-evolve/configure.md), e.g.
+  # `db_config.snapshot_interval_minutes=10`
+  snapshot_interval_minutes: null
+  snapshot_keep: 3
+  snapshot_dir: null

@@ -21,7 +21,6 @@ from shinka.core.provenance import (
     LAUNCHES_FILE,
     MODEL_CHECKPOINT_METADATA_KEY,
     PATCH_FILE,
-    REDACTED,
     TASK_DIR,
     UNTRACKED_DIR,
     record_launch,
@@ -131,6 +130,69 @@ def test_the_output_folder_of_the_run_is_not_code(repo):
     record = launch(repo / "results" / "run", repo, resumed=True)
     assert record["code_version"] == clean
     assert not (repo / "results" / "run" / LAUNCHES_DIR / "001" / UNTRACKED_DIR).exists()
+
+
+def make_run_folder(folder: Path) -> None:
+    """The output folder of a run, as Hydra and the runner leave it."""
+    (folder / ".hydra").mkdir(parents=True)
+    (folder / ".hydra" / "config.yaml").write_text("a: 1\n")
+    (folder / "gen_1_branch_0").mkdir()
+    (folder / "gen_1_branch_0" / "main.py").write_text("x = 1\n")
+
+
+def test_the_output_folders_of_other_runs_are_not_code(repo, tmp_path, caplog):
+    """With a `results_dir` that git doesn't ignore, the folders of earlier
+    runs are untracked: they would change the code version at each launch."""
+    clean = launch(tmp_path / "clean", repo)["code_version"]
+    make_run_folder(repo / "runs" / "earlier")
+    (repo / "shinka" / "new_module.py").write_text("NEW = 1\n")
+    with caplog.at_level(logging.WARNING):
+        record = launch(tmp_path / "out", repo)
+    untracked = tmp_path / "out" / LAUNCHES_DIR / "000" / UNTRACKED_DIR
+    assert sorted(path.relative_to(untracked).as_posix() for path in untracked.rglob("*") if path.is_file()) == [
+        "shinka/new_module.py"
+    ]
+    assert f"Skipping {repo / 'runs' / 'earlier'}" in caplog.text
+
+    # another run doesn't change the version
+    make_run_folder(repo / "runs" / "later")
+    assert launch(tmp_path / "again", repo)["code_version"] == record["code_version"] != clean
+
+
+def test_the_output_folders_of_runs_in_a_task_folder_are_not_code(repo, tmp_path, monkeypatch, caplog):
+    package = tmp_path / "tasks" / "task_with_runs"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("")
+    (package / "evaluate.py").write_text("def main(program_path, results_dir): pass\n")
+    make_run_folder(package / "results" / "earlier")
+    monkeypatch.syspath_prepend(str(tmp_path / "tasks"))
+
+    run_config = {"evaluate_function": {"_target_": "task_with_runs.evaluate.main", "program_path": "???"}}
+    with caplog.at_level(logging.WARNING):
+        record = launch(tmp_path / "out", repo, run_config=run_config)
+    copied = tmp_path / "out" / LAUNCHES_DIR / "000" / TASK_DIR / Path(*package.parts[1:])
+    assert sorted(path.name for path in copied.rglob("*") if path.is_file()) == ["__init__.py", "evaluate.py"]
+    assert f"Skipping {package / 'results' / 'earlier'}" in caplog.text
+
+    make_run_folder(package / "results" / "later")
+    assert launch(tmp_path / "again", repo, run_config=run_config)["code_version"] == record["code_version"]
+
+
+@pytest.mark.parametrize("command", [["main.py"], ["-m", "shinka.launch_hydra"]])
+def test_hydra_creates_the_hydra_folder_in_the_output_folder(command, tmp_path):
+    """The run folders are recognized by their `.hydra` folder: check that
+    both entry points still get one from Hydra. They are run as commands,
+    since Hydra finds the configurations of a script only when it is run, and
+    stop at their first step (the task's launch validation), once Hydra has
+    set up the output folder."""
+    root = Path(__file__).resolve().parents[1]
+    output_dir = tmp_path / "out"
+    completed = subprocess.run(
+        [sys.executable, *command, f"output_dir={output_dir}", "++launch_validation_hook={_target_:sys.exit}"],
+        cwd=root, capture_output=True, text=True, timeout=300,
+    )
+    assert completed.returncode == 0, completed.stderr[-2000:]
+    assert (output_dir / ".hydra" / "config.yaml").is_file()
 
 
 def test_large_untracked_files_are_listed_not_copied(repo, tmp_path, monkeypatch):
@@ -244,18 +306,16 @@ def test_a_launch_that_could_not_write_its_line_keeps_its_folder(repo, tmp_path)
     assert launch(results_dir, repo)["launch"] == 1
 
 
-def test_the_resolved_configuration_is_saved_without_secrets(repo, tmp_path):
+def test_the_resolved_configuration_is_saved_as_it_is(repo, tmp_path):
     config = OmegaConf.create({
         "output_dir": "${results_dir}/run",
         "results_dir": "results",
-        "vllm_config": {"api_key": "secret", "port": 8000},
+        "vllm_config": {"port": 8000, "env": {"SOME_SETTING": 1}},
         "evaluate_function": {"program_path": "???"},
     })
     record = launch(tmp_path / "out", repo, run_config=OmegaConf.to_container(config, resolve=True))
     saved = yaml.safe_load((tmp_path / "out" / record["config"]).read_text())
-    assert saved["output_dir"] == "results/run"
-    assert saved["vllm_config"] == {"api_key": REDACTED, "port": 8000}
-    assert "secret" not in (tmp_path / "out" / record["config"]).read_text()
+    assert saved == {**OmegaConf.to_container(config, resolve=True), "output_dir": "results/run"}
 
 
 def test_without_a_configuration_none_is_saved(repo, tmp_path):
@@ -326,13 +386,13 @@ def test_runners_record_each_launch(runner_class, tmp_path, monkeypatch):
     assert str(tmp_path / "initial.py") in first["task_files_outside_repository"]
 
 
-def patch_job(runner, model_name):
+def patch_job(runner, model_name, parent_program=None):
     runner.llm = SimpleNamespace(get_kwargs=lambda: {"model_name": model_name})
     return PatchJob(
         runner=runner,
         current_gen=1,
         branch_id=0,
-        parent_program=SimpleNamespace(code="x = 1\n"),
+        parent_program=parent_program or SimpleNamespace(code="x = 1\n"),
         archive_programs=[],
         top_k_programs=[],
         system_msg="system",
@@ -359,6 +419,38 @@ def test_programs_of_the_local_model_are_stamped_with_its_checkpoint(tmp_path):
     runner.set_model_checkpoint(period=4, path="/checkpoints/period_4/latest")
     assert job.meta_patch_data[MODEL_CHECKPOINT_METADATA_KEY]["period"] == 3
     assert patch_job(runner, "local-test/model").meta_patch_data[MODEL_CHECKPOINT_METADATA_KEY]["period"] == 4
+
+
+def test_the_checkpoint_stamp_reaches_the_stored_program(tmp_path, monkeypatch):
+    """The stamp set when a patch job is created survives the job's run (which
+    resets its metadata at each attempt), its submission and the storage of
+    its program."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr(dbase, "EmbeddingClient", lambda **kwargs: None)
+    runner = make_real_runner(TunaEvolutionRunner, tmp_path)
+    parent = Program(id="parent", code="x = 1\n", generation=0, correct=True, combined_score=1.0)
+    runner.db.add(parent)
+    runner.set_model_checkpoint(period=2, path="/checkpoints/period_2/latest")
+    job = patch_job(runner, "local-test/model", parent_program=parent)
+
+    async def failed_query(**kwargs):
+        return None
+
+    # every patch attempt fails, so the program is stored as a failed one,
+    # which is stamped as well: the credit of a period needs its failures too
+    runner.llm = SimpleNamespace(query=failed_query)
+    runner.scheduler = MagicMock(time_limit_seconds=None, submit_async=MagicMock(return_value="job"),
+                                 get_job_results=MagicMock(return_value=None))
+    asyncio.run(job.run())
+    [running_job] = runner.running_jobs
+    runner._process_completed_job(running_job)
+
+    # (the other programs are the parent and its copies on the other islands)
+    [stored] = [program for program in runner.db.get_all_programs() if program.generation == 1]
+    assert stored.metadata[MODEL_CHECKPOINT_METADATA_KEY] == {"period": 2, "path": "/checkpoints/period_2/latest"}
+    runner.db.conn.close()
 
 
 def test_the_period_is_a_column_of_the_programs(tmp_path, monkeypatch):

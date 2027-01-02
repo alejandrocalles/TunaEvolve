@@ -86,6 +86,23 @@ class DatabaseConfig:
     # Embedding model name
     embedding_model: str = "text-embedding-3-small"
 
+    # Snapshots of the database, which `tuna_status` and `tuna_export` read
+    # (see `shinka.database.snapshots`): minutes between two snapshots (None:
+    # no snapshots), the number kept, and their folder (None:
+    # `<results_dir>/snapshots`; a relative path is relative to `results_dir`).
+    # The folder must be the run's own: older snapshots in it are deleted.
+    snapshot_interval_minutes: Optional[float] = None
+    snapshot_keep: int = 3
+    snapshot_dir: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        interval = self.snapshot_interval_minutes
+        if interval is not None and (isinstance(interval, bool) or not interval > 0):
+            raise ValueError(f"snapshot_interval_minutes must be positive or null, got {interval!r}")
+        keep = self.snapshot_keep
+        if isinstance(keep, bool) or not isinstance(keep, int) or keep < 1:
+            raise ValueError(f"snapshot_keep must be an integer of at least 1, got {keep!r}")
+
 
 def db_retry(max_retries=5, initial_delay=0.1, backoff_factor=2):
     """
