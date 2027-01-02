@@ -83,20 +83,21 @@ such as a vLLM server left over from another run, the start fails with an
 error rather than sending queries to the wrong server. Use `auto` when
 several runs share a machine.
 
-### `api_key`
+### `api_key_env_name`
 
 | Type | Default | In `configs/` |
 |---|---|---|
-| `str \| None` | `None` | not set |
+| `str` | `"VLLM_API_KEY"` | not set |
 
-The key the server requires from clients. With `null`, `VLLM_API_KEY` from
-the environment (e.g. `.env`) is used, and without it the server requires
-none. The key is passed to vLLM through `VLLM_API_KEY`, so it doesn't appear
-in the logged command or the process list. The clients of `local-` models
-send it.
+The environment variable (e.g. set in `.env`) that holds the key the server
+requires from clients. When it is unset or empty, the server requires no key:
+`VLLM_API_KEY` is ignored when `api_key_env_name` names another variable.
+The key is passed to vLLM through `VLLM_API_KEY`, so it appears neither in
+the logged command nor in the process list, and the clients of `local-`
+models send it.
 
-Prefer the environment variable: the configuration is printed at start-up
-and saved with the run. Worth setting with `host: 0.0.0.0`.
+The key itself is never a setting: the configuration is printed at start-up
+and saved with each launch. Worth setting with `host: 0.0.0.0`.
 
 ## GPUs and memory
 
@@ -291,10 +292,24 @@ On the command line, add a flag with `+`:
 
 Environment variables of the server, e.g. `VLLM_LOGGING_LEVEL: DEBUG` or
 `VLLM_USE_FLASHINFER_SAMPLER: 1`. They take precedence over the environment
-TunaEvolve runs in (the shell and `.env`). `true` and `false` are passed as
-`1` and `0`, and other values as strings. The values of variables whose names
-contain `KEY`, `TOKEN`, `SECRET` or `PASSWORD` are hidden in the log.
-`VLLM_API_KEY` is refused: set `api_key`.
+TunaEvolve runs in (the shell and `.env`), which the server inherits. `true`
+and `false` are passed as `1` and `0`, and other values as strings.
+
+They are logged with their values in the server's command, and saved with the
+configuration of each launch: never put secrets here, put them in `.env`.
+`VLLM_API_KEY` and the variable named by `api_key_env_name` are refused.
+
+### `env_values_to_log`
+
+| Type | Default | In `configs/` |
+|---|---|---|
+| `list[str]` | `[]` | not set |
+
+The variables of the environment TunaEvolve runs in (the shell and `.env`)
+whose values are logged with the server's command, e.g.
+`[CUDA_VISIBLE_DEVICES]`. The others are logged by name only, since they may
+hold secrets. The variables of `env` are always logged with their values.
+The key's variables (`VLLM_API_KEY`, `api_key_env_name`) are refused.
 
 ## Logs and start-up
 
@@ -351,6 +366,8 @@ truncated to the training's `max_length`. Neither effect has been measured.
 - `port` must be a port number or `auto`.
 - `extra_args` and `env` must be mappings, and may not set the flags and
   variables listed above.
+- `api_key_env_name` must be a variable name, and `env_values_to_log` a list
+  of names without the key's variables.
 - When the server starts: the port must be free, and the server must be
   ready within `default_startup_timeout`.
 

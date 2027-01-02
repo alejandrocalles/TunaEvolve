@@ -18,6 +18,7 @@ import asyncio
 import math
 from shinka.launch import JobScheduler, JobConfig, ProcessWithLogging
 from shinka.database import ProgramDatabase, DatabaseConfig, Program
+from shinka.database.snapshots import DatabaseSnapshots
 from shinka.database.evaluation import (
     EVALUATION_METADATA_KEY,
     EvaluationOutcome,
@@ -58,6 +59,8 @@ from shinka.core.run_safety import (
 )
 from shinka.logo import print_gradient_logo
 from shinka.core.task_hooks import PostEvaluationHook, run_post_evaluation_hook
+from shinka.core.provenance import MODEL_CHECKPOINT_METADATA_KEY, record_launch
+from shinka.llm.client import is_local_vllm_model
 
 FOLDER_PREFIX = "gen"
 
@@ -131,6 +134,9 @@ class EvolutionConfig:
     run_fingerprint: Optional[Dict[str, Any]] = None
     # ...unless this is set.
     allow_fingerprint_mismatch: bool = False
+    # Copy the code into `launches/<NNN>/code/` of the results directory at
+    # each launch (`shinka.core.provenance`). Without git, it is always copied.
+    copy_source_code: bool = False
 
     def __post_init__(self) -> None:
         if self.max_api_cost is not None and not self.max_api_cost > 0:
@@ -281,6 +287,12 @@ class PatchJob:
 
         # Initialize metadata
         self.meta_patch_data: Dict[Any, Any] = {}
+        # The weights that write the program, if the local model does. The
+        # model of a job is chosen once, here, and the served checkpoint only
+        # changes between two calls to `run`, once every job has finished.
+        checkpoint = getattr(runner, "model_checkpoint", None)
+        if checkpoint is not None and is_local_vllm_model(self.llm_kwargs.get("model_name", "")):
+            self.meta_patch_data[MODEL_CHECKPOINT_METADATA_KEY] = dict(checkpoint)
         meta_recs, meta_summary, meta_scratch = meta_recommendations
         # Add meta-recommendations/summary/scratchpad to meta_patch_data
         if meta_recs is not None:
@@ -645,17 +657,21 @@ class EvolutionRunner:
         db_config: DatabaseConfig,
         verbose: bool = True,
         post_evaluation_hook: Optional[PostEvaluationHook] = None,
+        run_config: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
             post_evaluation_hook: Called after each evaluated program is added
                 to the database (see `shinka.core.task_hooks`).
+            run_config: The resolved configuration of the launch, as plain
+                data, recorded with the launch (see `shinka.core.provenance`).
         """
         self.evo_config = evo_config
         self.job_config = job_config
         self.db_config = db_config
         self.verbose = verbose
         self.post_evaluation_hook = post_evaluation_hook
+        self.run_config = run_config
 
         print_gradient_logo((255, 0, 0), (255, 255, 255))
         if evo_config.results_dir is None:
@@ -741,6 +757,8 @@ class EvolutionRunner:
         self.db = ProgramDatabase(
             config=db_config, embedding_model=embedding_model_to_use
         )
+        # Copies of the database for `tuna_status` and `tuna_export`
+        self.snapshots = DatabaseSnapshots.from_config(db_config, self.results_dir)
         self.scheduler = JobScheduler(
             job_type=evo_config.job_type,
             config=job_config,  # type: ignore
@@ -846,6 +864,17 @@ class EvolutionRunner:
         else:
             self.completed_generations = 0
 
+        record_launch(
+            self.results_dir,
+            resumed=resuming_run,
+            first_generation=self.completed_generations,
+            run_config=run_config,
+            run_fingerprint=evo_config.run_fingerprint,
+            init_program_path=evo_config.init_program_path,
+            eval_program_path=getattr(job_config, "eval_program_path", None),
+            copy_source_code=evo_config.copy_source_code,
+        )
+
         # Save experiment configuration to a YAML file
         self._save_experiment_config(evo_config, job_config, db_config)
 
@@ -915,6 +944,8 @@ class EvolutionRunner:
                             f"{self.completed_generations}/{target_gens}"
                         )
 
+                self.snapshots.start_if_due()
+
                 # Check if we've completed all generations
                 if self.completed_generations >= target_gens:
                     logger.info("All generations completed, exiting...")
@@ -945,6 +976,8 @@ class EvolutionRunner:
         end_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         logger.info(f"Evolution run ended at {end_time}")
         logger.info("=" * 80)
+
+        self.snapshots.take_final()
 
     def generate_initial_program(self):
         """Generate initial program with LLM, with retries."""
@@ -1875,17 +1908,23 @@ class TunaEvolutionRunner:
         db_config: DatabaseConfig,
         verbose: bool = True,
         post_evaluation_hook: Optional[PostEvaluationHook] = None,
+        run_config: Optional[Dict[str, Any]] = None,
     ):
         """
         Args:
             post_evaluation_hook: Called after each evaluated program is added
                 to the database (see `shinka.core.task_hooks`).
+            run_config: The resolved configuration of the launch, as plain
+                data, recorded with the launch (see `shinka.core.provenance`).
         """
         self.evo_config = evo_config
         self.job_config = job_config
         self.db_config = db_config
         self.verbose = verbose
         self.post_evaluation_hook = post_evaluation_hook
+        self.run_config = run_config
+        # The weights the local model is served from (see `set_model_checkpoint`)
+        self.model_checkpoint: Optional[Dict[str, Any]] = None
 
         print_gradient_logo((255, 0, 0), (255, 255, 255))
         if evo_config.results_dir is None:
@@ -1954,6 +1993,8 @@ class TunaEvolutionRunner:
         self.db = ProgramDatabase(
             config=db_config, embedding_model=embedding_model_to_use
         )
+        # Copies of the database for `tuna_status` and `tuna_export`
+        self.snapshots = DatabaseSnapshots.from_config(db_config, self.results_dir)
         self.scheduler = JobScheduler(
             job_type=evo_config.job_type,
             config=job_config,  # type: ignore
@@ -2064,8 +2105,31 @@ class TunaEvolutionRunner:
             # Restore meta memory state when resuming
             self._restore_meta_memory()
 
+        record_launch(
+            self.results_dir,
+            resumed=resuming_run,
+            first_generation=self.completed_generations,
+            run_config=run_config,
+            run_fingerprint=evo_config.run_fingerprint,
+            init_program_path=evo_config.init_program_path,
+            eval_program_path=getattr(job_config, "eval_program_path", None),
+            copy_source_code=evo_config.copy_source_code,
+        )
+
         # Save experiment configuration to a YAML file
         self._save_experiment_config(evo_config, job_config, db_config)
+
+    def set_model_checkpoint(self, period: int, path: str) -> None:
+        """The local model is served from `path` from now on: the weights of
+        training period `period`, i.e. trained `period` times (0: the base
+        model's weights, with or without training).
+
+        The programs of the local model whose patch job is created afterwards
+        are stamped with it (`metadata["model_checkpoint"]`). The launcher
+        calls it between two calls to `run`, when no patch job is running.
+        """
+        self.model_checkpoint = {"period": period, "path": str(path)}
+        logger.info(f"The local model is served from {path} (training period {period})")
 
     def _resume_or_start(self, resuming_run: bool) -> bool:
         """Sets up the state of the run from its database: the generation
@@ -2117,9 +2181,12 @@ class TunaEvolutionRunner:
         or, when resuming, checks that it is the one stamped there.
 
         A database without a stamp (made before stamps existed, or without a
-        fingerprint) is stamped. A resumed run whose fingerprint differs from
-        the stamp, or declares none when there is one, is refused unless
-        `evo_config.allow_fingerprint_mismatch` is set; then it is re-stamped.
+        fingerprint) is stamped, with `null` if the configuration declares no
+        fingerprint: every database of this runner has the stamp, which tells
+        `tuna_status` how it counts completed generations. A resumed run whose
+        fingerprint differs from the stamp, or declares none when there is one,
+        is refused unless `evo_config.allow_fingerprint_mismatch` is set; then
+        it is re-stamped.
         """
         current = self.evo_config.run_fingerprint
         if not resuming_run:
@@ -2131,7 +2198,7 @@ class TunaEvolutionRunner:
         if stored is None:
             if current is not None:
                 logger.info("The database has no run fingerprint: stamping it with the configuration's.")
-                self.db.set_metadata_value(FINGERPRINT_METADATA_KEY, dump_fingerprint(current))
+            self.db.set_metadata_value(FINGERPRINT_METADATA_KEY, dump_fingerprint(current))
             return
 
         differences = fingerprint_differences(stored, current)
@@ -2331,6 +2398,9 @@ class TunaEvolutionRunner:
                         f"{self.completed_generations}/{target_gens}"
                     )
 
+                # In a worker thread: the loop goes on meanwhile
+                self.snapshots.start_if_due()
+
                 # Check if we've completed all generations
                 if self.completed_generations >= target_gens:
                     break
@@ -2387,9 +2457,7 @@ class TunaEvolutionRunner:
                 f"{self.completed_generations}/{self.evo_config.num_generations} generations: "
                 f"see {STOP_FILES[self.stop_reason]} in {self.results_dir}"
             )
-            return None
-
-        if self.completed_generations == self.evo_config.num_generations:
+        elif self.completed_generations == self.evo_config.num_generations:
             # Perform final meta summary for any remaining unprocessed programs
             best_program = self.db.get_best_program()
             self.meta_summarizer.perform_final_summary(str(self.results_dir), best_program)
@@ -2404,6 +2472,9 @@ class TunaEvolutionRunner:
             logger.info(f"Evolution run ended at {end_time}")
             logger.info("=" * 80)
 
+        # The last snapshot of the run, of an early stop, or of this evolution
+        # period (the launcher calls `run` once per period)
+        await asyncio.to_thread(self.snapshots.take_final)
         return None
 
     async def generate_initial_program(self):

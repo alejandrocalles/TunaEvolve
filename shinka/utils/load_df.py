@@ -3,7 +3,8 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Optional
-from shinka.database.evaluation import evaluation_error, evaluation_status
+from shinka.core.provenance import MODEL_CHECKPOINT_METADATA_KEY  # noqa: F401
+from shinka.database.program_fields import derived_fields
 
 
 def load_programs_to_df(db_path_str: str) -> Optional[pd.DataFrame]:
@@ -100,9 +101,9 @@ def load_programs_to_df(db_path_str: str) -> Optional[pd.DataFrame]:
                 # None (NaN in the frame) for a program without score
                 "combined_score": p_dict.get("combined_score"),
                 **metadata_dict,
-                # why a program has no score (see shinka.database.evaluation)
-                "evaluation_status": evaluation_status(metadata_dict),
-                "evaluation_error": evaluation_error(metadata_dict),
+                # evaluation_status, evaluation_error and period, as in
+                # `tuna_export` (see shinka.database.program_fields)
+                **derived_fields(metadata_dict),
                 **public_metrics_dict,
                 **private_metrics_dict,
                 "text_feedback": p_dict.get("text_feedback", ""),

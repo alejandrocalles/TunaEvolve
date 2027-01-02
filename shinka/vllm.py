@@ -53,7 +53,7 @@ RESERVED_FLAGS = {
     "served-model-name": "the served model name is given to VLLMServer",
     "host": "set `host` instead",
     "port": "set `port` instead",
-    "api-key": "set `api_key` instead, or VLLM_API_KEY in the environment",
+    "api-key": "put the key in the environment (e.g. `.env`) under the name `api_key_env_name`",
     "uds": "the client connects to `host` and `port`",
 }
 
@@ -71,9 +71,6 @@ FIELD_FLAGS = {
     "enforce-eager": "enforce_eager",
 }
 
-# Parts of the names of environment variables whose values aren't logged
-SECRET_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
-
 
 @dataclasses.dataclass
 class VLLMConfig:
@@ -87,11 +84,11 @@ class VLLMConfig:
         port:
             The port the server listens on, or "auto" to pick a free one each
             time the server starts.
-        api_key:
-            The key the server requires from clients. If unset, the
-            VLLM_API_KEY environment variable is used (e.g. from `.env`), and
-            without it the server requires none. Prefer the environment
-            variable: the configuration is printed and saved with the run.
+        api_key_env_name:
+            The environment variable (e.g. set in `.env`) that holds the key
+            the server requires from clients. Without it, the server requires
+            none. The key is never part of the configuration, which is printed
+            and saved with the run.
         gpu_memory_utilization:
             The fraction of GPU memory vLLM may use (0.92 in vLLM 0.32 if unset).
         tensor_parallel_size:
@@ -126,7 +123,13 @@ class VLLMConfig:
         env:
             Environment variables of the server, e.g. `{"VLLM_USE_FLASHINFER_SAMPLER": 1}`.
             They take precedence over the environment TunaEvolve runs in.
-            `True` and `False` are passed as "1" and "0".
+            `True` and `False` are passed as "1" and "0". They are logged
+            with the server's command: never put secrets here.
+        env_values_to_log:
+            The variables of the environment TunaEvolve runs in whose values
+            are logged with the server's command, e.g. `["CUDA_VISIBLE_DEVICES"]`.
+            Only the names of the others are logged, since they may hold
+            secrets.
         log_dir:
             The folder the server's output is written to, as `vllm.out` and
             `vllm.err`. If unset, the output is discarded.
@@ -136,7 +139,7 @@ class VLLMConfig:
     """
     host: str = "127.0.0.1"
     port: int | Literal["auto"] = 8000
-    api_key: Optional[str] = None
+    api_key_env_name: str = API_KEY_ENV_VAR
     gpu_memory_utilization: Optional[float] = None
     tensor_parallel_size: int = 1
     pipeline_parallel_size: int = 1
@@ -149,6 +152,7 @@ class VLLMConfig:
     enforce_eager: bool = False
     extra_args: Dict[str, Any] = dataclasses.field(default_factory=dict)
     env: Dict[str, Any] = dataclasses.field(default_factory=dict)
+    env_values_to_log: List[str] = dataclasses.field(default_factory=list)
     log_dir: Optional[pathlib.Path] = None
     default_startup_timeout: int = 300
 
@@ -175,8 +179,23 @@ class VLLMConfig:
                     raise ValueError(f"extra_args can't set --{owned}: {RESERVED_FLAGS[owned]}")
                 if owned in FIELD_FLAGS:
                     raise ValueError(f"extra_args can't set --{owned}: set `{FIELD_FLAGS[owned]}` instead")
-        if API_KEY_ENV_VAR in self.env:
-            raise ValueError(f"env can't set {API_KEY_ENV_VAR}: set `api_key` instead")
+
+        if not isinstance(self.api_key_env_name, str) or not self.api_key_env_name:
+            raise ValueError(f"api_key_env_name must be the name of an environment variable, got {self.api_key_env_name!r}")
+        key_names = {API_KEY_ENV_VAR, self.api_key_env_name}
+        if in_env := sorted(key_names & set(self.env)):
+            raise ValueError(
+                f"env can't set {', '.join(in_env)}: it would put the API key in the configuration. "
+                f"Put the key in the environment (e.g. `.env`) under the name `api_key_env_name`"
+            )
+
+        if isinstance(self.env_values_to_log, Container):
+            self.env_values_to_log = OmegaConf.to_container(self.env_values_to_log, resolve=True)
+        if isinstance(self.env_values_to_log, str) or not isinstance(self.env_values_to_log, (list, tuple)):
+            raise ValueError(f"env_values_to_log must be a list of names, got {self.env_values_to_log!r}")
+        self.env_values_to_log = [str(name) for name in self.env_values_to_log]
+        if key_logged := sorted(key_names & set(self.env_values_to_log)):
+            raise ValueError(f"env_values_to_log can't hold {', '.join(key_logged)}: its value is the server's API key")
 
     def to_cli_args(self) -> List[str]:
         """The flags of `vllm serve` set by this configuration, except the ones
@@ -247,10 +266,6 @@ def _env_value(value: Any) -> str:
     if isinstance(value, bool):
         return "1" if value else "0"
     return f"{value}"
-
-
-def _is_secret(name: str) -> bool:
-    return any(marker in name.upper() for marker in SECRET_ENV_MARKERS)
 
 
 def _is_wildcard(host: str) -> bool:
@@ -363,15 +378,15 @@ class VLLMServer:
         env_defaults = {name: value for name, value in VLLM_ENV_DEFAULTS.items() if name not in os.environ}
         config_env = self.config.env_values()
         env = {**env_defaults, **os.environ, **config_env}
-        if self.api_key is not None:
-            env[API_KEY_ENV_VAR] = self.api_key
-        logged_env = {**env_defaults, **config_env}
-        env_prefix = "".join(
-            f"{name}={'***' if _is_secret(name) else value} " for name, value in logged_env.items()
-        )
-        logger.info(f"Starting vLLM server: '{env_prefix}{' '.join(command)}'")
-        if self.api_key is not None:
-            logger.info(f"The vLLM server requires an API key (passed as {API_KEY_ENV_VAR})")
+        # the server requires exactly the key the clients send: none if there
+        # is none, even if VLLM_API_KEY is set under another `api_key_env_name`
+        env.pop(API_KEY_ENV_VAR, None)
+        api_key = self.api_key
+        if api_key is not None:
+            env[API_KEY_ENV_VAR] = api_key
+        logger.info(f"Starting vLLM server: '{self._logged_command(command, env_defaults, config_env)}'")
+        if api_key is not None:
+            logger.info(f"The vLLM server requires the API key in {self.config.api_key_env_name}")
 
         atexit.register(self.stop)
         self.process = subprocess.Popen(
@@ -484,10 +499,23 @@ class VLLMServer:
             )
         return details
 
+    def _logged_command(self, command: List[str], env_defaults: Dict[str, str], config_env: Dict[str, str]) -> str:
+        """The server's command as it is logged: preceded by the variables of
+        the configuration and the defaults, with their values, and by those of
+        the environment TunaEvolve runs in, by name only unless they are in
+        `env_values_to_log`."""
+        set_here = {**env_defaults, **config_env}
+        inherited = sorted(name for name in os.environ if name not in set_here)
+        loggable = set(self.config.env_values_to_log)
+        parts = [f"{name}={value}" for name, value in set_here.items()]
+        parts += [f"{name}={os.environ[name]}" if name in loggable else name for name in inherited]
+        return " ".join([*parts, *command])
+
     @property
     def api_key(self) -> Optional[str]:
-        """The key the server requires from clients, if any."""
-        return self.config.api_key or os.environ.get(API_KEY_ENV_VAR) or None
+        """The key the server requires from clients, if any: the value of the
+        environment variable `api_key_env_name`."""
+        return os.environ.get(self.config.api_key_env_name) or None
 
     @property
     def address(self) -> str:

@@ -155,7 +155,13 @@ def test_records_skip_codes_below_the_best_known_distance(tmp_path):
 def test_records_refuse_codes_the_check_disagrees_with(tmp_path):
     program = evaluated_program(tmp_path, {"minimum_distance": 4, "minimum_weight_codewords": 7})
     records.save_record(program=program, results_dir=tmp_path, records_dir=str(tmp_path / "records"), best_known_distance=3)
-    assert not (tmp_path / "records").exists()
+    # not saved as a record, but kept as a disagreement
+    assert [path.name for path in (tmp_path / "records").iterdir()] == [records.DISAGREEMENTS_DIR]
+    [saved] = (tmp_path / "records" / records.DISAGREEMENTS_DIR).iterdir()
+    disagreement = json.loads(saved.read_text())
+    assert saved.name == "p.json"
+    assert (disagreement["minimum_distance"], disagreement["evaluated_minimum_distance"]) == (3, 4)
+    assert disagreement["rank"] == 4 and disagreement["weight_distribution"] == HAMMING_7_4_DISTRIBUTION
 
 
 def test_a_program_that_never_ends_is_stopped(tmp_path):

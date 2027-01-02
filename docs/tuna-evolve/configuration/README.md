@@ -111,10 +111,15 @@ gives the current time.
 ### Where the configuration is saved
 
 - `<output_dir>/.hydra/config.yaml`: the merged configuration, unresolved,
-  written by Hydra. The evaluation jobs read it back (see
+  written by Hydra at each launch. The evaluation jobs read it back (see
   [task.md](./task.md#evaluate_function)).
+- `<output_dir>/launches/<NNN>/config.yaml`: the resolved configuration of
+  launch `NNN`, first or resumed, never rewritten (see
+  [The output folder](../overview.md#the-output-folder)).
 - `<output_dir>/experiment_config.yaml`: `evo_config`, `job_config` and
-  `db_config` as the runner received them, written by the runner.
+  `db_config` as the runner received them, defaults included, rewritten by
+  the runner at each launch. `tuna_status` and `tuna_export` read the
+  settings of the run from it.
 - The resolved configuration is printed at start-up ("Experiment
   configurations").
 

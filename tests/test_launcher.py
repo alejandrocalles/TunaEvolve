@@ -21,14 +21,21 @@ class FakeRunner:
         self.stop_reason = None
         self.started = False
         self.steps = []
+        self.model_checkpoint = None
+        # the checkpoint that served each call to `run`
+        self.served = []
 
     async def start(self):
         # like the runner, which evaluates generation 0
         self.started = True
         self.completed_generations = 1
 
+    def set_model_checkpoint(self, period, path):
+        self.model_checkpoint = (period, path)
+
     async def run(self, num_steps):
         self.steps.append(num_steps)
+        self.served.append(self.model_checkpoint)
         self.completed_generations += num_steps
 
 
@@ -84,6 +91,8 @@ def test_evolution_without_local_model_starts_no_server(tmp_path, monkeypatch):
     runner = FakeRunner(["gemini-3-flash-preview"])
     asyncio.run(make_launcher(tmp_path, runner, training_enabled=False).launch())
     assert runner.started and runner.steps == [3]
+    # API models only: no checkpoint to stamp
+    assert runner.served == [None]
 
 
 def test_invalid_models_stop_before_evolution(tmp_path):
@@ -115,6 +124,8 @@ def test_clients_are_pointed_at_the_server(tmp_path, monkeypatch):
     assert [s.model_path_or_id for s in servers] == ["qwen/qwen3-4b"]
     assert servers[0].log_subdir is None
     assert addresses == [("http://127.0.0.1:9123/v1", "key")]
+    # the base model's weights: period 0, as in a run with training
+    assert runner.served == [(0, "qwen/qwen3-4b")]
 
 
 def test_period_names_are_used_for_checkpoints_and_logs(tmp_path):
@@ -166,6 +177,8 @@ def test_training_periods_train_the_served_model_and_record_timings(tmp_path, mo
     asyncio.run(launcher.launch())
 
     assert runner.steps == [2, 2, 2]
+    # each evolution period is stamped with the weights it serves
+    assert runner.served == [(period, launcher._save_dir(period)) for period in range(3)]
     assert trainings == [
         (launcher._save_dir(0), launcher._base_checkpoints_dir(1), launcher._save_dir(1)),
         (launcher._save_dir(1), launcher._base_checkpoints_dir(2), launcher._save_dir(2)),
@@ -265,13 +278,39 @@ def test_existing_training_logs_are_not_overwritten(tmp_path):
     logs = tmp_path / "training_logs"
     runner = FakeRunner(["local-google/gemma-3-4b-it"])
     launcher = make_launcher(tmp_path / "checkpoints", runner, training_enabled=True, log_dir=logs)
-    assert launcher._checkpoints_dir_is_fresh()
+    launcher_module.check_no_previous_training(launcher.training_config)
     # the logs of vLLM may share the folder names: only training records count
     (logs / "period_1").mkdir(parents=True)
     (logs / "period_1" / "vllm.out").write_text("")
-    assert launcher._checkpoints_dir_is_fresh()
+    launcher_module.check_no_previous_training(launcher.training_config)
     (logs / "period_1" / PREFERENCE_PAIRS_FILE).write_text("{}")
-    assert not launcher._checkpoints_dir_is_fresh()
+    with pytest.raises(ValueError, match="logs of 1 training period"):
+        launcher_module.check_no_previous_training(launcher.training_config)
+    asyncio.run(launcher.launch())
+    assert not runner.started
+
+
+def test_launch_is_checked_from_the_configurations_alone(tmp_path):
+    """`main.py` checks a launch before it builds the runner."""
+    evo_config = types.SimpleNamespace(
+        llm_models=["local-google/gemma-3-4b-it"], meta_llm_models=None, novelty_llm_models=None
+    )
+    training_config = DPOTrainingConfig(
+        model_id="google/gemma-3-4b-it",
+        base_output_dir=str(tmp_path),
+        evotune=EvoTuneConfig(training_enabled=True),
+    )
+    assert launcher_module.check_launch(evo_config, training_config) == "google/gemma-3-4b-it"
+
+    (tmp_path / "checkpoints_for_period_0").mkdir()
+    with pytest.raises(ValueError, match="existing checkpoint folder"):
+        launcher_module.check_launch(evo_config, training_config)
+    # without training, the checkpoints of another run don't matter
+    training_config.evotune.training_enabled = False
+    assert launcher_module.check_launch(evo_config, training_config) == "google/gemma-3-4b-it"
+
+    runner = FakeRunner(["local-google/gemma-3-4b-it"])
+    launcher = make_launcher(tmp_path, runner, training_enabled=True)
     asyncio.run(launcher.launch())
     assert not runner.started
 

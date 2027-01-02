@@ -109,6 +109,16 @@ shinka_visualize --db /path/to/evolution_db.sqlite
 shinka_visualize --open
 ```
 
+#### Database Snapshots
+A run with `db_config.snapshot_interval_minutes` keeps copies of its database,
+`snapshots/evolution_db.<time>.sqlite`. The database list leaves them out
+(`--exclude-snapshots`, the default); list them too with:
+```bash
+shinka_visualize --include-snapshots
+```
+`--db` opens any database file, snapshots included. A snapshot is opened
+read-only and left unchanged.
+
 #### Specify Results Directory
 ```bash
 shinka_visualize /path/to/results_directory/ --port 8888 --open

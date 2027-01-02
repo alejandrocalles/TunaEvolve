@@ -395,7 +395,7 @@ def main() -> None:
             f"{max((p.combined_score for p in period_correct), default=float('nan')):.4f}"
         )
 
-    from shinka.train.launcher import PERIOD_TIMINGS_FILE
+    from shinka.train.launcher import PERIOD_TIMINGS_FILE, check_no_previous_training
 
     timings_path = output_dir / "training_logs" / PERIOD_TIMINGS_FILE
     period_timings = (
@@ -448,10 +448,12 @@ def main() -> None:
         f"folders: {training_logs}, expected {expected_logs}",
     )
 
-    checks.check(
-        "the launcher refuses to reuse this checkpoint folder",
-        not launcher._checkpoints_dir_is_fresh(),
-    )
+    try:
+        check_no_previous_training(launcher.training_config)
+        refused = False
+    except ValueError:
+        refused = True
+    checks.check("the launcher refuses to reuse this checkpoint folder", refused)
     checks.finish()
 
 

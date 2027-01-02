@@ -112,7 +112,7 @@ dpo_checkpoints/
 The period numbers are zero-padded to the width of the last one
 (`period_01` with 10 periods or more).
 
-**The launcher refuses to start** if the folder already has a
+**`main.py` refuses to start** if the folder already has a
 `checkpoints_for_period_*` folder: training always starts again from period
 0 and would overwrite it. So a run with training can't be resumed. Move or
 delete the old checkpoints, or change the folder.
@@ -176,7 +176,8 @@ need the final model of each period.
 - The parts check their own values (see their pages).
 - `model_id` must be the only `local-` model of `evo_config.llm_models`, and
   `base_output_dir` and `log_dir` must be free of a previous run's training.
-  These two are checked by the launcher, before generation 0.
+  These two are checked by `main.py` before the runner is built, so a refused
+  launch adds nothing to the run's folder but Hydra's `.hydra/`.
 
 ## See also
 

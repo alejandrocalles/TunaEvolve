@@ -169,6 +169,57 @@ A run whose task fingerprint changed is refused unless
 `evo_config.allow_fingerprint_mismatch=true` (see
 [evolution-config.md](./configuration/evolution/evolution-config.md#run_fingerprint)).
 
+### What a run records
+
+Each launch, first or resumed, records the resolved configuration, the
+version of the code and the packages in `run_launches.jsonl` and
+`launches/<NNN>/` (see
+[The output folder](./overview.md#the-output-folder)). Tell the user:
+
+- Don't change the repository while a run is going, not even with a
+  `git checkout` or `git pull`: each evaluation job loads the code when it
+  starts, so the run would evaluate its next programs with the new code while
+  its launch record describes the old one. Use a separate clone or git
+  worktree to work on the code during a run.
+- Never put secrets (API keys, tokens, passwords) in a configuration file or
+  on the command line: the configuration is printed, logged and saved with
+  each launch, as it is. Secrets go in `.env` at the repository root; the key
+  of the vLLM server is read from the variable named by
+  `vllm_config.api_key_env_name` (`VLLM_API_KEY` by default, see
+  [vllm-config.md](./configuration/inference/vllm-config.md#api_key_env_name)).
+  Don't bring them into the configuration with `${oc.env:...}` either: the
+  configuration is printed and saved resolved, with the variable's value. It
+  isn't needed: the clients and the vLLM server inherit the environment.
+- Keep the output folders of runs out of the repository and of the tasks'
+  folders, or in folders git ignores (the default `results/` is).
+
+Suggest `evo_config.copy_source_code=true` (about 6 MB per launch) if the
+repository may be deleted or rewritten before the results are analysed (see
+[evolution-config.md](./configuration/evolution/evolution-config.md#copy_source_code)).
+
+### Following a run from another machine
+
+A run's database can be opened safely only on the machine that runs it. For
+a run that will be followed or analysed from another machine (on Bolt, from a
+cluster's login node, ...), suggest snapshots of the database:
+`db_config.snapshot_interval_minutes=10` (off by default; details in
+[database-config.md](./configuration/database/database-config.md#snapshots)).
+Each snapshot is a full copy of the database, and the newest 3
+(`db_config.snapshot_keep`) are kept. Then, from any machine that sees the
+output folder:
+
+```bash
+uv run tuna_status <output_dir>              # progress, best program, cost, models...; --watch 60, --json
+uv run tuna_export <output_dir> -o programs.jsonl   # one JSON object per program; --improvements, --with-code
+```
+
+Both read only snapshots (`tuna_export --db <path>` reads another database,
+e.g. that of a stopped run). Never open the live database of a running run
+from another machine, with these commands, the web UI, `sqlite3` or
+`load_programs_to_df`. See
+[the overview](./overview.md#snapshots-tuna_status-and-tuna_export) for what
+the commands show.
+
 ## Step 5: Training
 
 Ask only:
@@ -298,7 +349,9 @@ on the command line (`variant@_global_=...`, `inference@_global_=...`); plain
 `variant=...` fails. Results go to `results/<exp_name>/<timestamp>_<name>/`; vLLM logs go
 to `vllm_logs/` inside it, in a folder per evolution period with training
 (`vllm_logs/period_0/`, ...). Progress can be watched with
-`uv run shinka_visualize` (see [../webui.md](../webui.md)).
+`uv run shinka_visualize` (see [../webui.md](../webui.md)) on the machine that
+runs it, or with `uv run tuna_status` from another one (see "Following a run
+from another machine" above).
 
 ## Common errors
 
@@ -314,6 +367,7 @@ to `vllm_logs/` inside it, in a folder per evolution period with training
 | `preference pairs are not trained on` or `have replies cut short` | Their prompt and reply are longer than `max_length`: raise it to the longest pair the warning reports. |
 | `Resuming training is not supported` | `base_output_dir` already has checkpoints; use a new run name. |
 | `was started with a different run fingerprint` | The resumed run's task, objective or evaluation budget changed (the message lists what). Use a new results directory, or set `evo_config.allow_fingerprint_mismatch=true` if the change is intended. |
+| `tuna_status` or `tuna_export` says `No database snapshot in ...` | The run doesn't take snapshots: set `db_config.snapshot_interval_minutes` at its next launch (a resumed run takes them from then on). On the machine that runs it, or once it has stopped, `tuna_export --db <output_dir>/evolution_db.sqlite` reads the database itself. |
 | The run ends early with `budget_stop.json` or `breaker_stop.json` in its directory | `max_api_cost` was reached, or `max_failed_generations` generations in a row had no correct program: the file says which. For the breaker, check the API keys, the models and the evaluation. |
 | `Found the logs of ... training period(s)` | `log_dir` already has the training logs of another run; use a new run name. |
 | `KeyError: 'GEMINI_API_KEY'` (or similar) | Key missing from `.env`. |
