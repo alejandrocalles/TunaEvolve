@@ -124,8 +124,8 @@ def test_clients_are_pointed_at_the_server(tmp_path, monkeypatch):
     assert [s.model_path_or_id for s in servers] == ["qwen/qwen3-4b"]
     assert servers[0].log_subdir is None
     assert addresses == [("http://127.0.0.1:9123/v1", "key")]
-    # untrained weights: no period
-    assert runner.served == [(None, "qwen/qwen3-4b")]
+    # the base model's weights: period 0, as in a run with training
+    assert runner.served == [(0, "qwen/qwen3-4b")]
 
 
 def test_period_names_are_used_for_checkpoints_and_logs(tmp_path):

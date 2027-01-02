@@ -26,7 +26,7 @@ from shinka.core.run_safety import (
     program_cost,
 )
 from shinka.database.evaluation import EVALUATION_METADATA_KEY, STATUS_OK, evaluation_status
-from shinka.database.program_fields import checkpoint_period, is_island_copy
+from shinka.database.program_fields import checkpoint_period, is_island_copy, parse_json
 from shinka.database.snapshots import open_snapshot, snapshot_time
 
 LAST_PROGRAMS_PER_MODEL = 40
@@ -52,7 +52,14 @@ class _Program:
         self.generation = row["generation"]
         self.correct = bool(row["correct"])
         self.score = _finite(row["combined_score"])
-        values = json.loads(row["light"]) if row["light"] else []
+        if row["light"]:
+            values = json.loads(row["light"])
+        else:
+            # metadata SQLite can't read, e.g. with NaN (which `json.dumps`
+            # writes): parsed as the runner and `tuna_export` parse it
+            metadata = parse_json(row["unreadable"], {})
+            metadata = metadata if isinstance(metadata, dict) else {}
+            values = [metadata.get(key) for key in _METADATA_KEYS]
         self.metadata = {key: value for key, value in zip(_METADATA_KEYS, values) if value is not None}
 
 
@@ -63,11 +70,16 @@ def _finite(value: Any) -> Optional[float]:
 
 
 def read_programs(connection: sqlite3.Connection) -> List[_Program]:
-    """Every program of the database, in the order they were added."""
+    """Every program of the database, in the order they were added.
+
+    SQLite extracts the metadata needed (`_METADATA_KEYS`) from each program.
+    The metadata it can't read as JSON (e.g. with NaN, depending on the version
+    of SQLite) is returned whole, as `unreadable`, and parsed in Python."""
     paths = ", ".join("?" for _ in _METADATA_KEYS)
     query = (
         "SELECT id, generation, correct, combined_score, "
-        f"CASE WHEN json_valid(metadata) THEN json_extract(metadata, {paths}) END AS light "
+        f"CASE WHEN json_valid(metadata) THEN json_extract(metadata, {paths}) END AS light, "
+        "CASE WHEN json_valid(metadata) THEN NULL ELSE metadata END AS unreadable "
         "FROM programs ORDER BY rowid"
     )
     return [_Program(row) for row in connection.execute(query, [f"$.{key}" for key in _METADATA_KEYS])]
@@ -371,7 +383,9 @@ def format_status(status: Dict[str, Any]) -> str:
 
     checkpoint = status["model_checkpoint"]
     if checkpoint is not None:
-        line("Period", "untrained weights" if checkpoint["period"] is None else str(checkpoint["period"]))
+        period = checkpoint["period"]
+        # `None`: untrained weights, in a run started before they were stamped 0
+        line("Period", "untrained weights" if period is None else f"{period} (untrained weights)" if period == 0 else str(period))
 
     stop = status["stop"]
     if stop is not None:

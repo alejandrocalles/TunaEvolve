@@ -187,6 +187,9 @@ version of the code and the packages in `run_launches.jsonl` and
   of the vLLM server is read from the variable named by
   `vllm_config.api_key_env_name` (`VLLM_API_KEY` by default, see
   [vllm-config.md](./configuration/inference/vllm-config.md#api_key_env_name)).
+  Don't bring them into the configuration with `${oc.env:...}` either: the
+  configuration is printed and saved resolved, with the variable's value. It
+  isn't needed: the clients and the vLLM server inherit the environment.
 - Keep the output folders of runs out of the repository and of the tasks'
   folders, or in folders git ignores (the default `results/` is).
 

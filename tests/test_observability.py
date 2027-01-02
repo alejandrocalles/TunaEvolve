@@ -439,6 +439,28 @@ def test_a_database_without_a_run_fingerprint_is_counted_as_the_synchronous_runn
     assert state["generations"]["completed"] == 3
 
 
+def test_the_status_reads_metadata_with_nan(run_dir):
+    """`json.dumps` writes NaN, which SQLite's `json_valid` rejects: such
+    metadata is read as the runner and `tuna_export` read it."""
+    connection = sqlite3.connect(run_dir / "evolution_db.sqlite")
+    rows = connection.execute("SELECT id, metadata FROM programs").fetchall()
+    for program_id, text in rows:
+        metadata = json.loads(text)
+        metadata["novelty"] = float("nan")
+        connection.execute("UPDATE programs SET metadata = ? WHERE id = ?", (json.dumps(metadata), program_id))
+    connection.commit()
+    assert connection.execute("SELECT count(*) FROM programs WHERE json_valid(metadata)").fetchone()[0] == 0
+    connection.close()
+
+    state = status.collect_status(Run.read(run_dir), snapshot_run(run_dir))
+    # the island copy is still left out, the costs and models still read
+    assert state["programs"] == {"evaluated": 4, "correct": 3}
+    assert state["cost"]["estimated"] == 0.85
+    assert [row["model"] for row in state["models"]] == ["gpt", "local-m"]
+    assert state["failed_evaluations"]["by_status"] == {"invalid": 1}
+    assert state["model_checkpoint"]["period"] == 1
+
+
 def test_completed_generations_are_counted_as_the_runners_count_them():
     counts = {0: 2, 1: 2, 2: 1, 3: 2}
     assert status.completed_generations(counts, 0, 2, 2, all_branches=True) == 2
@@ -623,3 +645,70 @@ def test_the_commands_load_neither_the_runner_nor_heavy_libraries():
     completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                                cwd=Path(__file__).resolve().parents[1])
     assert completed.stdout.strip() == "[]"
+
+
+# ==============================================================================
+#       The web UI (shinka_visualize)
+# ==============================================================================
+
+def listed_databases(search_root, include_snapshots):
+    from shinka.webui.visualization import DatabaseRequestHandler
+
+    # the handler without a connection: only the listing is exercised
+    handler = DatabaseRequestHandler.__new__(DatabaseRequestHandler)
+    handler.search_root = str(search_root)
+    handler.include_snapshots = include_snapshots
+    sent = []
+    handler.send_json_response = sent.append
+    handler.handle_list_databases()
+    [databases] = sent
+    return sorted(database["actual_path"] for database in databases)
+
+
+@pytest.mark.parametrize("include_snapshots", [False, True])
+def test_the_web_ui_lists_snapshots_only_when_asked(tmp_path, include_snapshots):
+    run_dir = tmp_path / "run"
+    (run_dir / "snapshots").mkdir(parents=True)
+    (run_dir / "evolution_db.sqlite").touch()
+    (run_dir / "snapshots" / "evolution_db.20261231T140512Z.sqlite").touch()
+    # a snapshot in a folder of its own (db_config.snapshot_dir)
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "evolution_db.20261231T150000Z.sqlite").touch()
+
+    expected = ["run/evolution_db.sqlite"]
+    if include_snapshots:
+        expected += ["elsewhere/evolution_db.20261231T150000Z.sqlite",
+                     "run/snapshots/evolution_db.20261231T140512Z.sqlite"]
+    assert listed_databases(tmp_path, include_snapshots) == sorted(expected)
+
+
+@pytest.mark.parametrize("argv, expected", [
+    ([], False),
+    (["--include-snapshots"], True),
+    (["--exclude-snapshots"], False),
+])
+def test_the_web_ui_snapshot_flags(monkeypatch, tmp_path, argv, expected):
+    import shinka.webui.visualization as visualization
+
+    started = {}
+
+    class FakeThread:
+        def __init__(self, target, args, daemon):
+            started["args"] = args
+
+        def start(self):
+            raise KeyboardInterrupt  # stop main() before it serves
+
+    monkeypatch.setattr(visualization.threading, "Thread", FakeThread)
+    monkeypatch.setattr(sys, "argv", ["shinka_visualize", str(tmp_path), *argv])
+    with pytest.raises(KeyboardInterrupt):
+        visualization.main()
+    assert started["args"][-1] is expected
+
+
+def test_the_web_ui_snapshot_flags_are_exclusive(monkeypatch, tmp_path):
+    import shinka.webui.visualization as visualization
+
+    monkeypatch.setattr(sys, "argv", ["shinka_visualize", str(tmp_path), "--include-snapshots", "--exclude-snapshots"])
+    with pytest.raises(SystemExit):
+        visualization.main()

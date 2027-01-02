@@ -342,6 +342,31 @@ def test_a_failure_to_record_is_logged_and_the_run_goes_on(repo, tmp_path, caplo
     assert "Could not record the launch" in caplog.text
 
 
+def test_a_launch_that_could_not_be_recorded_still_gets_its_line(repo, tmp_path, monkeypatch, caplog):
+    """Without its line, its programs would be attributed to the launch before it."""
+    from shinka.cli.runs import Run
+
+    results = tmp_path / "results"
+    launch(results, repo)
+
+    def broken_git_state(*args, **kwargs):
+        raise RuntimeError("git broke")
+
+    monkeypatch.setattr(provenance, "git_state", broken_git_state)
+    with caplog.at_level(logging.WARNING):
+        failed = launch(results, repo, resumed=True, first_generation=5)
+    assert "without its code version" in caplog.text
+    assert failed["launch"] == 1 and failed["first_generation"] == 5 and failed["resumed"]
+    assert failed["code_version"] is None and failed["error"] == "RuntimeError: git broke"
+    monkeypatch.undo()
+
+    # the next launch comes after it, past the folder it left
+    assert launch(results, repo, resumed=True, first_generation=9)["launch"] == 2
+    assert [line["launch"] for line in lines(results)] == [0, 1, 2]
+    run = Run.read(results)
+    assert [run.launch_of(generation) for generation in (4, 5, 8, 9)] == [0, 1, 1, 2]
+
+
 # ==============================================================================
 #       Runners
 # ==============================================================================

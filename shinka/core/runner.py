@@ -2119,9 +2119,10 @@ class TunaEvolutionRunner:
         # Save experiment configuration to a YAML file
         self._save_experiment_config(evo_config, job_config, db_config)
 
-    def set_model_checkpoint(self, period: Optional[int], path: str) -> None:
+    def set_model_checkpoint(self, period: int, path: str) -> None:
         """The local model is served from `path` from now on: the weights of
-        training period `period`, or `None` for weights that aren't trained.
+        training period `period`, i.e. trained `period` times (0: the base
+        model's weights, with or without training).
 
         The programs of the local model whose patch job is created afterwards
         are stamped with it (`metadata["model_checkpoint"]`). The launcher

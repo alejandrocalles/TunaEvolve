@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 
 from shinka.database import DatabaseConfig, ProgramDatabase
+from shinka.database.snapshots import snapshot_time
 
 # We'll use a simple text-to-PDF approach instead of complex dependencies
 WEASYPRINT_AVAILABLE = False
@@ -36,8 +37,11 @@ db_cache: Dict[str, Tuple[float, Any]] = {}
 
 
 class DatabaseRequestHandler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, search_root=None, **kwargs):
+    def __init__(self, *args, search_root=None, include_snapshots=False, **kwargs):
         self.search_root = search_root or os.getcwd()
+        # whether the database list shows the snapshots of runs' databases
+        # (`shinka.database.snapshots`) besides the databases themselves
+        self.include_snapshots = include_snapshots
         super().__init__(*args, **kwargs)
 
     def log_message(self, format, *args):
@@ -98,6 +102,8 @@ class DatabaseRequestHandler(http.server.SimpleHTTPRequestHandler):
             print(f"[SERVER] Scanning for .db files in: {self.search_root}")
             for root, _, files in os.walk(self.search_root):
                 for f in files:
+                    if not self.include_snapshots and snapshot_time(f) is not None:
+                        continue
                     if f.lower().endswith((".db", ".sqlite")):
                         full_path = os.path.join(root, f)
                         client_path = os.path.relpath(full_path, self.search_root)
@@ -755,16 +761,20 @@ class DatabaseRequestHandler(http.server.SimpleHTTPRequestHandler):
         raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
 
-def create_handler_factory(search_root):
+def create_handler_factory(search_root, include_snapshots=False):
     """Create a handler factory that passes the search root to handler."""
 
     def handler_factory(*args, **kwargs):
-        return DatabaseRequestHandler(*args, search_root=search_root, **kwargs)
+        return DatabaseRequestHandler(
+            *args, search_root=search_root, include_snapshots=include_snapshots, **kwargs
+        )
 
     return handler_factory
 
 
-def start_server(port: int, search_root: str, db_path: Optional[str] = None):
+def start_server(
+    port: int, search_root: str, db_path: Optional[str] = None, include_snapshots: bool = False
+):
     """Start the HTTP server."""
     # Change to the webui directory inside the shinka package to serve static files
     webui_dir = os.path.dirname(__file__)
@@ -778,7 +788,7 @@ def start_server(port: int, search_root: str, db_path: Optional[str] = None):
     print(f"[DEBUG] Search root directory: {search_root}")
 
     # Create handler factory with search root
-    handler_factory = create_handler_factory(search_root)
+    handler_factory = create_handler_factory(search_root, include_snapshots)
 
     # Reuse the socket so you can restart quickly
     class ReusableTCPServer(socketserver.TCPServer):
@@ -822,6 +832,23 @@ def main():
         default=None,
         help="Path to a specific database file to serve.",
     )
+    snapshots = parser.add_mutually_exclusive_group()
+    snapshots.add_argument(
+        "--include-snapshots",
+        dest="include_snapshots",
+        action="store_true",
+        help=(
+            "List the snapshots of runs' databases (snapshots/evolution_db.<time>.sqlite, "
+            "see db_config.snapshot_interval_minutes) besides the databases."
+        ),
+    )
+    snapshots.add_argument(
+        "--exclude-snapshots",
+        dest="include_snapshots",
+        action="store_false",
+        help="List only the databases, not their snapshots (the default).",
+    )
+    parser.set_defaults(include_snapshots=False)
     args = parser.parse_args()
 
     # Resolve the root directory to an absolute path
@@ -836,7 +863,7 @@ def main():
     # Kick off the HTTP server in a daemon thread.
     server_thread = threading.Thread(
         target=start_server,
-        args=(args.port, search_root, args.db),
+        args=(args.port, search_root, args.db, args.include_snapshots),
         daemon=True,
     )
     server_thread.start()

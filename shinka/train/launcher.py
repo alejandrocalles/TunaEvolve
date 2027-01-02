@@ -73,7 +73,8 @@ class TunaEvolveLauncher:
                 served_model_name=model_id,
                 config=self.vllm_config,
             )
-            self.evolution_runner.set_model_checkpoint(period=None, path=model_id)
+            # the base model's weights, as in period 0 of a run with training
+            self.evolution_runner.set_model_checkpoint(period=0, path=model_id)
             with self._serving(vllm_server):
                 await self.evolution_runner.run(num_steps=num_generations)
 

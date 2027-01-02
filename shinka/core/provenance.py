@@ -24,6 +24,9 @@ in each output folder) are never taken for code, even inside the repository or
 a task's folder: they are skipped, with a warning.
 
 The record is best-effort: `record_launch` logs a failure and never raises.
+A launch it fails to record still gets its line, with its `first_generation`,
+a `code_version` of `null` and the `error`, so that its programs are never
+attributed to the launch before it.
 """
 
 import hashlib
@@ -114,12 +117,18 @@ def record_launch(
         root: the repository (by default, `repository_root()`).
 
     Returns:
-        The line appended to `run_launches.jsonl`, or `None` if the launch
-        couldn't be recorded.
+        The line appended to `run_launches.jsonl` (with a `code_version` of
+        `None` and the `error` if the launch couldn't be recorded), or `None`
+        if no line could be written.
     """
+    results_dir = Path(results_dir).resolve()
+    index = None
     try:
+        results_dir.mkdir(parents=True, exist_ok=True)
+        index = next_launch_index(results_dir)
         return _record_launch(
-            Path(results_dir).resolve(),
+            results_dir,
+            index=index,
             resumed=resumed,
             first_generation=first_generation,
             run_config=run_config,
@@ -129,14 +138,53 @@ def record_launch(
             copy_source_code=copy_source_code,
             root=(root or repository_root()).resolve(),
         )
-    except Exception:
+    except Exception as error:
         logger.warning(f"Could not record the launch of the run in {results_dir}", exc_info=True)
+        return _record_failed_launch(results_dir, index, resumed, first_generation, error)
+
+
+def _record_failed_launch(
+    results_dir: Path, index: Optional[int], resumed: bool, first_generation: int, error: Exception
+) -> Optional[Dict[str, Any]]:
+    """Appends the line of a launch that couldn't be recorded: what tells which
+    programs are its own, without its code version."""
+    try:
+        record = {
+            "launch": next_launch_index(results_dir) if index is None else index,
+            **_launch_basics(resumed, first_generation),
+            "code_version": None,
+            "error": f"{type(error).__name__}: {error}",
+        }
+        _append_line(results_dir, record)
+    except Exception:
+        logger.warning(f"Could not write the line of the launch in {results_dir / LAUNCHES_FILE} either", exc_info=True)
         return None
+    logger.warning(f"Launch {record['launch']} recorded in {results_dir / LAUNCHES_FILE} without its code version")
+    return record
+
+
+def _launch_basics(resumed: bool, first_generation: int) -> Dict[str, Any]:
+    return {
+        "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "host": socket.gethostname(),
+        "entry_point": Path(sys.argv[0]).name if sys.argv and sys.argv[0] else None,
+        "argv": list(sys.argv),
+        "resumed": bool(resumed),
+        "first_generation": int(first_generation),
+    }
+
+
+def _append_line(results_dir: Path, record: Dict[str, Any]) -> None:
+    with open(results_dir / LAUNCHES_FILE, "a", encoding="utf-8") as file:
+        file.write(json.dumps(record, sort_keys=False) + "\n")
+        file.flush()
+        os.fsync(file.fileno())
 
 
 def _record_launch(
     results_dir: Path,
     *,
+    index: int,
     resumed: bool,
     first_generation: int,
     run_config: Optional[Mapping[str, Any]],
@@ -147,8 +195,6 @@ def _record_launch(
     root: Path,
 ) -> Dict[str, Any]:
     run_config = _to_plain(run_config)
-    results_dir.mkdir(parents=True, exist_ok=True)
-    index = next_launch_index(results_dir)
     launch_dir = results_dir / LAUNCHES_DIR / f"{index:03d}"
     launch_dir.mkdir(parents=True, exist_ok=False)
     # the run's own outputs are never code, even inside the repository
@@ -192,12 +238,7 @@ def _record_launch(
 
     record = {
         "launch": index,
-        "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "host": socket.gethostname(),
-        "entry_point": Path(sys.argv[0]).name if sys.argv and sys.argv[0] else None,
-        "argv": list(sys.argv),
-        "resumed": bool(resumed),
-        "first_generation": int(first_generation),
+        **_launch_basics(resumed, first_generation),
         "code_version": version,
         "code_copied": copied_code,
         "task_files_outside_repository": [str(path) for path, _ in external],
@@ -209,10 +250,7 @@ def _record_launch(
         "config": str(config_path.relative_to(results_dir)) if config_path else None,
     }
     # the line comes last: it says the launch's folder is complete
-    with open(results_dir / LAUNCHES_FILE, "a", encoding="utf-8") as file:
-        file.write(json.dumps(record, sort_keys=False) + "\n")
-        file.flush()
-        os.fsync(file.fileno())
+    _append_line(results_dir, record)
     logger.info(f"Launch {index} recorded in {results_dir / LAUNCHES_FILE}: code version {version}")
     return record
 

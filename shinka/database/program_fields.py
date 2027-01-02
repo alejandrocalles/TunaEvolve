@@ -33,7 +33,8 @@ def is_island_copy(metadata: Optional[Mapping[str, Any]]) -> bool:
 
 def checkpoint_period(metadata: Optional[Mapping[str, Any]]) -> Optional[int]:
     """The training period of the weights that wrote the program, if the local
-    model did (`None` for untrained weights and other models)."""
+    model did: the number of times they were trained (0: the base model's
+    weights). `None` for the other models."""
     checkpoint = (metadata or {}).get(MODEL_CHECKPOINT_METADATA_KEY)
     return checkpoint.get("period") if isinstance(checkpoint, Mapping) else None
 

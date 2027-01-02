@@ -119,6 +119,11 @@ only if their code was the same:
   evaluation program, the modules of `evaluate_function` and of the task
   hooks) are outside the repository: they are copied to `task/`.
 
+A launch that couldn't be recorded (the failure is logged, and the run goes
+on) still gets its line, with its `first_generation`, a `code_version` of
+`null`, and the `error`: its programs are never attributed to the launch
+before it.
+
 The output folders of other runs are never taken for code: a folder with a
 `.hydra` folder, which Hydra creates in the output folder of every run of
 `main.py` and `shinka_launch`, is skipped with a warning, in the repository
@@ -129,8 +134,10 @@ repository, or in a folder git ignores.
 A launch runs the generations from its `first_generation` on, so every
 program can be attributed to the launch that produced it. The programs written
 by the local model have `metadata["model_checkpoint"]`: the training period of
-the weights that served them (`null` without training) and their path. It is
-the `period` column of `shinka.utils.load_programs_to_df`.
+the weights that served them, i.e. how many times they were trained (0 for the
+base model's weights, with or without training), and their path. It is the
+`period` column of `shinka.utils.load_programs_to_df` (`null` for the programs
+of other models).
 
 ### Snapshots, `tuna_status` and `tuna_export`
 
