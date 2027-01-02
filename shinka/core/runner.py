@@ -581,8 +581,9 @@ class PatchJob:
             # Accept programs that shouldn't have their novelty checked
             return True
 
-        # Otherwise check the novelty
-        should_accept, novelty_metadata = await novelty_judge.assess_novelty_with_rejection_sampling(
+        # Otherwise check the novelty of this candidate, once: `run` generates
+        # a new candidate if it is rejected
+        should_accept, novelty_metadata = await novelty_judge.assess_novelty(
             self._exec_filename(), code_embedding, self.parent_program, self.runner.db
         )
 
@@ -590,7 +591,7 @@ class PatchJob:
         novelty_cost = novelty_metadata.get("novelty_total_cost", 0.0)
         self.novelty_cost += novelty_cost
         self.runner.cost_ledger.charge("novelty", novelty_cost)
-        self.num_novelty_checks = novelty_metadata.get("novelty_checks_performed", 0)
+        self.num_novelty_checks += novelty_metadata.get("novelty_checks_performed", 0)
         self.novelty_explanation = novelty_metadata.get("novelty_explanation", "")
 
         return should_accept
@@ -751,12 +752,7 @@ class EvolutionRunner:
 
         # Initialize database and scheduler
         db_config.db_path = str(db_path)
-        embedding_model_to_use = (
-            evo_config.embedding_model or "text-embedding-3-small"
-        )
-        self.db = ProgramDatabase(
-            config=db_config, embedding_model=embedding_model_to_use
-        )
+        self.db = ProgramDatabase(config=db_config)
         # Copies of the database for `tuna_status` and `tuna_export`
         self.snapshots = DatabaseSnapshots.from_config(db_config, self.results_dir)
         self.scheduler = JobScheduler(
@@ -771,6 +767,8 @@ class EvolutionRunner:
             **evo_config.llm_kwargs,
             verbose=verbose,
         )
+        # The only embedding client of the run, and only with a model: without
+        # one, no API key is needed and the novelty check is skipped.
         if evo_config.embedding_model is not None:
             self.embedding = EmbeddingClient(
                 model_name=evo_config.embedding_model,
@@ -819,7 +817,6 @@ class EvolutionRunner:
             novelty_llm_client=self.novelty_llm,
             language=evo_config.language,
             similarity_threshold=evo_config.code_embed_sim_threshold,
-            max_novelty_attempts=evo_config.max_novelty_attempts,
         )
 
         # Initialize rich console for formatted output
@@ -1294,19 +1291,18 @@ class EvolutionRunner:
                     self.novelty_judge.log_novelty_skip_message("no embedding")
                     break
 
-                # Use NoveltyJudge for novelty assessment with rejection sampling
+                # Check the novelty of this candidate, once: this loop is the
+                # rejection sampling
                 if self.novelty_judge.should_check_novelty(
                     code_embedding, current_gen, parent_program, self.db
                 ):
-                    should_accept, novelty_metadata = (
-                        self.novelty_judge.assess_novelty_with_rejection_sampling(
-                            exec_fname, code_embedding, parent_program, self.db
-                        )
+                    should_accept, novelty_metadata = self.novelty_judge.assess_novelty(
+                        exec_fname, code_embedding, parent_program, self.db
                     )
 
                     # Update costs and metadata from novelty assessment
                     novelty_cost += novelty_metadata.get("novelty_total_cost", 0.0)
-                    novelty_checks_performed = novelty_metadata.get(
+                    novelty_checks_performed += novelty_metadata.get(
                         "novelty_checks_performed", 0
                     )
                     novelty_explanation = novelty_metadata.get(
@@ -1987,12 +1983,7 @@ class TunaEvolutionRunner:
 
         # Initialize database and scheduler
         db_config.db_path = str(db_path)
-        embedding_model_to_use = (
-            evo_config.embedding_model or "text-embedding-3-small"
-        )
-        self.db = ProgramDatabase(
-            config=db_config, embedding_model=embedding_model_to_use
-        )
+        self.db = ProgramDatabase(config=db_config)
         # Copies of the database for `tuna_status` and `tuna_export`
         self.snapshots = DatabaseSnapshots.from_config(db_config, self.results_dir)
         self.scheduler = JobScheduler(
@@ -2010,6 +2001,8 @@ class TunaEvolutionRunner:
             **evo_config.llm_kwargs,
             verbose=verbose,
         )
+        # The only embedding client of the run, and only with a model: without
+        # one, no API key is needed and the novelty check is skipped.
         if evo_config.embedding_model is not None:
             self.embedding = EmbeddingClient(
                 model_name=evo_config.embedding_model,
@@ -2061,7 +2054,6 @@ class TunaEvolutionRunner:
             novelty_llm_client=self.novelty_llm,
             language=evo_config.language,
             similarity_threshold=evo_config.code_embed_sim_threshold,
-            max_novelty_attempts=evo_config.max_novelty_attempts,
         )
 
         # Initialize rich console for formatted output

@@ -344,14 +344,9 @@ number switches parents after every generation.
 
 ## Embedding
 
-### `embedding_model`
-
-| Type | Default | In `configs/` |
-|---|---|---|
-| `str` | `"text-embedding-3-small"` | not set |
-
-**Has no effect.** The database uses `evo_config.embedding_model` instead
-(see [evolution-config.md](../evolution/evolution-config.md#embedding_model)).
+The database has no embedding setting: it embeds nothing and needs no
+embedding model or API key. The model is
+[`evo_config.embedding_model`](../evolution/evolution-config.md#embedding_model).
 
 ## Checked at start-up
 

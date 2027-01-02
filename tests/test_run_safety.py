@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 import shinka.core.runner as runner_module
-import shinka.database.dbase as dbase
 from shinka.core.run_safety import (
     BREAKER_STOP_FILE,
     BUDGET_STOP_FILE,
@@ -41,8 +40,7 @@ CODE = "def f():\n    return 1\n"
 
 
 @pytest.fixture(autouse=True)
-def no_embedding_client(monkeypatch):
-    monkeypatch.setattr(dbase, "EmbeddingClient", lambda **kwargs: None)
+def quiet_logs():
     logging.disable(logging.INFO)
     yield
     logging.disable(logging.NOTSET)

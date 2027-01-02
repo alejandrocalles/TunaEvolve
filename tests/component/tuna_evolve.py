@@ -21,7 +21,6 @@ import datetime
 import json
 import logging
 import math
-import os
 import sys
 import traceback
 from pathlib import Path
@@ -328,9 +327,6 @@ def main() -> None:
         logger.error(f"FAILED: a GPU was found, but it can't be used\n{cuda.format()}")
         sys.exit(EXIT_FAILED)
     check_model_exists(args.model)
-    # ProgramDatabase always creates an OpenAI embedding client, which fails
-    # without an API key, even when no embedding model is used (as here)
-    os.environ.setdefault("OPENAI_API_KEY", "placeholder-not-used")
 
     from shinka.vllm import VLLMServer
 

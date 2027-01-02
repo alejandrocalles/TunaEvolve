@@ -127,9 +127,6 @@ def check_requirements(model_names: List[str]) -> None:
         if cuda.errors or not torch.cuda.is_available():
             logger.error(f"FAILED: a GPU was found, but it can't be used\n{cuda.format()}")
             sys.exit(EXIT_FAILED)
-    # ProgramDatabase always creates an OpenAI embedding client, which fails
-    # without an API key, even when no embedding model is used (as here)
-    os.environ.setdefault("OPENAI_API_KEY", "placeholder-not-used")
 
 
 # ==============================================================================

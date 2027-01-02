@@ -14,7 +14,6 @@ import yaml
 from omegaconf import OmegaConf
 
 import shinka.core.provenance as provenance
-import shinka.database.dbase as dbase
 from shinka.core.provenance import (
     CODE_DIR,
     LAUNCHES_DIR,
@@ -394,7 +393,6 @@ def make_real_runner(runner_class, tmp_path, run_config=None):
 
 @pytest.mark.parametrize("runner_class", [TunaEvolutionRunner, EvolutionRunner])
 def test_runners_record_each_launch(runner_class, tmp_path, monkeypatch):
-    monkeypatch.setattr(dbase, "EmbeddingClient", lambda **kwargs: None)
     runner = make_real_runner(runner_class, tmp_path, run_config={"exp_name": "test"})
     for generation in range(3):
         runner.db.add(Program(id=f"p{generation}", code="x = 1\n", generation=generation, correct=True, combined_score=1.0))
@@ -453,7 +451,6 @@ def test_the_checkpoint_stamp_reaches_the_stored_program(tmp_path, monkeypatch):
     import asyncio
     from unittest.mock import MagicMock
 
-    monkeypatch.setattr(dbase, "EmbeddingClient", lambda **kwargs: None)
     runner = make_real_runner(TunaEvolutionRunner, tmp_path)
     parent = Program(id="parent", code="x = 1\n", generation=0, correct=True, combined_score=1.0)
     runner.db.add(parent)
@@ -479,7 +476,6 @@ def test_the_checkpoint_stamp_reaches_the_stored_program(tmp_path, monkeypatch):
 
 
 def test_the_period_is_a_column_of_the_programs(tmp_path, monkeypatch):
-    monkeypatch.setattr(dbase, "EmbeddingClient", lambda **kwargs: None)
     assert load_df.MODEL_CHECKPOINT_METADATA_KEY == MODEL_CHECKPOINT_METADATA_KEY
     db = ProgramDatabase(DatabaseConfig(db_path=str(tmp_path / "db.sqlite")))
     db.add(Program(id="api", code="x = 1\n", generation=0, correct=True, combined_score=1.0))
